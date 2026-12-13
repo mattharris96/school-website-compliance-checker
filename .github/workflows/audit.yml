@@ -1,0 +1,44 @@
+name: Run school website evidence audit
+on:
+  workflow_dispatch:
+    inputs:
+      school_url:
+        description: 'Public school website URL (https://...)'
+        required: true
+        type: string
+      school_type:
+        description: 'School type'
+        required: true
+        default: maintained
+        type: choice
+        options:
+          - maintained
+          - academy
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned-range dependencies
+        run: pip install -r requirements.txt
+      - name: Test
+        run: python -m pytest -q
+      - name: Audit
+        env:
+          TARGET_URL: ${{ inputs.school_url }}
+          SCHOOL_TYPE: ${{ inputs.school_type }}
+        run: python -m checker.audit --url "$TARGET_URL" --type "$SCHOOL_TYPE" --out reports
+      - name: Upload PDF and JSON reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: school-compliance-evidence-report
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 14
