@@ -93,7 +93,25 @@ def image_inventory(soup, page_url):
                       'assessment':'requires_visual_review'})
     return found
 
-def audit(url, school_type='maintained', max_pages=35, max_pdfs=20):
+def detect_attachment_kind(url, content_type, raw):
+    """Detect PDF/DOCX by signature, not extension: ASP downloads often have neither."""
+    path=urlsplit(url).path.lower()
+    typ=content_type.lower()
+    if raw.lstrip()[:5]==b'%PDF-' or 'application/pdf' in typ or path.endswith('.pdf'):
+        return 'PDF'
+    if (raw[:4]==b'PK\x03\x04' and ('wordprocessingml' in typ or path.endswith('.docx'))):
+        return 'DOCX'
+    if 'text/html' in typ or raw.lstrip().lower().startswith((b'<!doctype html',b'<html')):
+        return 'HTML'
+    return 'OTHER'
+
+
+def attachment_priority(link, label=''):
+    path=urlsplit(link).path.lower()
+    return bool(path.endswith(('.pdf','.docx')) or '/attachments/' in path or
+                'documents.asp' in path or re.search(r'(?i)\b(pdf file|policy\.pdf|download policy)\b',label))
+
+def audit(url, school_type='maintained', max_pages=80, max_pdfs=100):
     if school_type not in ('maintained','academy'):
         raise ValueError('Unsupported school type')
     origin=validate(url).hostname
@@ -119,7 +137,9 @@ def audit(url, school_type='maintained', max_pages=35, max_pdfs=20):
         images=[]
         discovered_links=set()
         pdf_count=0
-        while queue and len(visited)<max_pages+max_pdfs:
+        html_count=0
+        attachment_count=0
+        while queue and len(visited)<max_pages+max_pdfs+100:
             target=urldefrag(queue.pop(0))[0]
             if target in visited: continue
             if urlsplit(target).hostname != origin: continue
@@ -141,17 +161,21 @@ def audit(url, school_type='maintained', max_pages=35, max_pdfs=20):
                         errors.append(f'HTTP {response.status_code}: {target}')
                         continue
                     typ=response.headers.get('content-type','').lower()
-                    is_pdf='application/pdf' in typ or urlsplit(target).path.lower().endswith('.pdf')
-                    is_docx='application/vnd.openxmlformats-officedocument.wordprocessingml.document' in typ or urlsplit(target).path.lower().endswith('.docx')
-                    if is_pdf and pdf_count>=max_pdfs: continue
-                    limit=8_000_000 if (is_pdf or is_docx) else 2_000_000
+                    limit=8_000_000 if attachment_priority(target) or 'application/' in typ else 2_000_000
                     chunks=[]; size=0
                     for chunk in response.iter_bytes():
                         size+=len(chunk)
                         if size>limit: raise ValueError('File size limit exceeded')
                         chunks.append(chunk)
                     raw=b''.join(chunks)
-                if is_pdf:
+                kind=detect_attachment_kind(target,typ,raw)
+                if kind=='PDF' and pdf_count>=max_pdfs:
+                    errors.append(f'PDF limit reached: {target}')
+                    continue
+                if kind=='HTML' and html_count>=max_pages:
+                    errors.append(f'HTML page limit reached: {target}')
+                    continue
+                if kind=='PDF':
                     pdf_count+=1
                     reader=PdfReader(BytesIO(raw),strict=False)
                     if reader.is_encrypted:
@@ -160,23 +184,33 @@ def audit(url, school_type='maintained', max_pages=35, max_pdfs=20):
                     text=' '.join((page.extract_text() or '') for page in reader.pages[:80])[:350000]
                     if not text.strip(): errors.append(f'PDF has no extractable text (OCR required): {target}')
                     documents.append({'url':target,'kind':'PDF','text':text.lower()})
-                elif is_docx:
+                elif kind=='DOCX':
+                    attachment_count+=1
                     word=Document(BytesIO(raw))
                     text=' '.join(p.text for p in word.paragraphs)[:350000]
                     documents.append({'url':target,'kind':'DOCX','text':text.lower()})
-                elif 'text/html' in typ:
+                elif kind=='HTML':
+                    html_count+=1
                     soup=BeautifulSoup(raw,'html.parser')
                     for t in soup(['script','style']):t.decompose()
                     images.extend(image_inventory(soup,target))
                     text=soup.get_text(' ',strip=True)[:350000].lower()
                     documents.append({'url':target,'kind':'HTML','text':text})
+                    priority_links=[]
+                    normal_links=[]
                     for a in soup.select('a[href]'):
                         link=urldefrag(urljoin(target,a.get('href','')))[0]
                         p=urlsplit(link)
                         if p.hostname==origin and p.scheme in ('http','https'):
                             discovered_links.add(link)
-                        if p.hostname==origin and p.scheme in ('http','https') and link not in visited and link not in queue and len(queue)<250:
-                            queue.append(link)
+                        if p.hostname==origin and p.scheme in ('http','https') and link not in visited and link not in queue:
+                            if attachment_priority(link,a.get_text(' ',strip=True)):
+                                priority_links.append(link)
+                            else:
+                                normal_links.append(link)
+                    # Prefer document endpoints over unrelated navigation pages.
+                    queue=priority_links+queue+normal_links
+                    queue=list(dict.fromkeys(queue))[:600]
             except Exception as exc:
                 errors.append(f'{target}: {type(exc).__name__}: {str(exc)[:140]}')
     findings=[]
@@ -192,14 +226,14 @@ def audit(url, school_type='maintained', max_pages=35, max_pdfs=20):
     policies=[r for doc in documents if (r:=document_review(doc))]
     image_candidates=[i for i in images if i['possible_pupil_image']]
     ux={'pages_with_title':None,'images_missing_alt':None,'broken_links':'not_tested','keyboard_access':'not_tested','contrast':'not_tested','mobile_responsiveness':'not_tested'}
-    return {'school_url':url,'school_type':school_type,'generated_utc':datetime.now(timezone.utc).isoformat(),'pages_examined':sum(d['kind']=='HTML' for d in documents),'pdfs_examined':sum(d['kind']=='PDF' for d in documents),'findings':findings,'policy_documents':policies,'images_found':len(images),'pupil_image_review_candidates':image_candidates[:100],'image_notice':'Image inventory is not computer-vision identification. No determination that any image depicts a child. If identifiable pupils appear, review consent, lawful basis, safeguarding and retention; consider removal or restricted access to reduce reuse and AI scraping exposure.','link_coverage':{'internal_links_discovered':len(discovered_links),'urls_attempted':len(visited),'limit_reached':bool(queue),'note':'Bounded crawl; not every link is necessarily checked.'},'crawl_warnings':errors[:100],'ux':ux,'sources':SOURCES,'limitations':'Evidence discovery, not legal certification or an Ofsted judgement. Applicability, completeness, accuracy, currency, UX accessibility and linked external sites require further assessment. Image-only PDFs require OCR.'}
+    return {'school_url':url,'school_type':school_type,'generated_utc':datetime.now(timezone.utc).isoformat(),'pages_examined':sum(d['kind']=='HTML' for d in documents),'pdfs_examined':sum(d['kind']=='PDF' for d in documents),'docx_examined':sum(d['kind']=='DOCX' for d in documents),'attachment_urls':[d['url'] for d in documents if d['kind'] in ('PDF','DOCX')],'findings':findings,'policy_documents':policies,'images_found':len(images),'pupil_image_review_candidates':image_candidates[:100],'image_notice':'Image inventory is not computer-vision identification. No determination that any image depicts a child. If identifiable pupils appear, review consent, lawful basis, safeguarding and retention; consider removal or restricted access to reduce reuse and AI scraping exposure.','link_coverage':{'internal_links_discovered':len(discovered_links),'urls_attempted':len(visited),'limit_reached':bool(queue) or html_count>=max_pages or pdf_count>=max_pdfs,'note':'Bounded crawl; not every link is necessarily checked.'},'crawl_warnings':errors[:100],'ux':ux,'sources':SOURCES,'limitations':'Evidence discovery, not legal certification or an Ofsted judgement. Applicability, completeness, accuracy, currency, UX accessibility and linked external sites require further assessment. Image-only PDFs require OCR.'}
 
 def make_pdf(result, path):
     styles=getSampleStyleSheet()
     doc=SimpleDocTemplate(str(path),pagesize=(595,842),rightMargin=44,leftMargin=44,topMargin=45,bottomMargin=45)
     story=[Paragraph('School website evidence review',styles['Title']),Spacer(1,12)]
-    for key in ('school_url','school_type','generated_utc','pages_examined','pdfs_examined'):
-        story.append(Paragraph(f'<b>{escape(key.replace("_"," ").title())}:</b> {escape(str(result[key]))}',styles['BodyText']))
+    for key in ('school_url','school_type','generated_utc','pages_examined','pdfs_examined','docx_examined'):
+        story.append(Paragraph(f'<b>{escape(key.replace("_"," ").title())}:</b> {escape(str(result.get(key, 0)))}',styles['BodyText']))
     story.extend([Spacer(1,12),Paragraph('<b>Important limitations</b>',styles['Heading2']),Paragraph(escape(result['limitations']),styles['BodyText']),Spacer(1,12),Paragraph('Publication evidence indicators',styles['Heading2'])])
     for f in result['findings']:
         parts=[Paragraph(escape(f['area'])+' - '+escape(f['status'].replace('_',' ')),styles['Heading3'])]
@@ -210,6 +244,9 @@ def make_pdf(result, path):
         else:parts.append(Paragraph('No matching text found within the crawl limits. This is not proof of absence.',styles['BodyText']))
         parts.append(Paragraph('Manual verification required. Source: '+escape(f['source']),styles['BodyText']))
         story.extend(parts+[Spacer(1,7)])
+    story.append(Paragraph('Attachment inventory',styles['Heading2']))
+    for link in result.get('attachment_urls',[]):
+        story.append(Paragraph(escape(link),styles['BodyText']))
     story.append(Paragraph('Policy document dates and review status',styles['Heading2']))
     for policy in result.get('policy_documents',[]):
         story.append(Paragraph(escape(policy['url']),styles['BodyText']))
