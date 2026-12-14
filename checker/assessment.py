@@ -1,54 +1,125 @@
-"""Professional PDF report with actual document dates and page references."""
+"""Evidence-led school website audit report, with concise findings and a detailed appendix."""
 import argparse
 import json
+import re
+from collections import Counter
+from datetime import date
 from pathlib import Path
-from reportlab.lib import colors
-from reportlab.lib.styles import getSampleStyleSheet,ParagraphStyle
-from reportlab.lib.units import mm
-from reportlab.platypus import SimpleDocTemplate,Paragraph,Spacer,Table,TableStyle
+from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
+from reportlab.lib import colors
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether
+
+NAVY=colors.HexColor('#17394F'); TEAL=colors.HexColor('#087D85'); PALE=colors.HexColor('#EFF5F6')
+
+def tidy(value,limit=500):
+    value=re.sub(r'\s+',' ',str(value or '')).strip()
+    return value if len(value)<=limit else value[:limit].rsplit(' ',1)[0]+'...'
+
+def normal_title(title):
+    title=re.sub(r'(?i)\s*(?:\.pdf)?\s+PDF File\s*$','',str(title or '')).strip()
+    return title or 'Untitled policy document'
+
+def policy_priority(item):
+    status=item.get('date_status','')
+    if status in ('Review month passed','Review date passed'):return ('High','Stated review date has passed; confirm the current approved version.')
+    if not item.get('dates'):return ('Review','No labelled date extracted; check the original document and OCR if needed.')
+    if 'manual' in status.lower():return ('Review','Term-based deadline needs confirmation against the school calendar.')
+    return ('Routine','Review date recorded; check policy content and approval separately.')
 
 def render(data,path):
-    styles=getSampleStyleSheet();navy=colors.HexColor('#193C52')
-    styles.add(ParagraphStyle(name='SectionX',parent=styles['Heading2'],textColor=navy,spaceBefore=15,spaceAfter=7))
-    styles.add(ParagraphStyle(name='TextX',parent=styles['BodyText'],fontSize=9,leading=13,spaceAfter=7))
-    styles.add(ParagraphStyle(name='CellX',parent=styles['BodyText'],fontSize=8,leading=11))
-    def p(text,style='TextX'):return Paragraph(escape(str(text or '')),styles[style])
-    def footer(c,d):
-        c.setFont('Helvetica',8);c.setFillColor(colors.grey)
-        c.drawString(18*mm,12*mm,'School website evidence review')
-        c.drawRightString(192*mm,12*mm,f'Page {d.page}')
-    story=[p('School website audit','Title'),p(data.get('school_url','')),p('Executive summary','SectionX')]
+    styles=getSampleStyleSheet()
+    styles.add(ParagraphStyle(name='MainTitleX',parent=styles['Title'],fontName='Helvetica-Bold',fontSize=21,leading=25,textColor=NAVY,spaceAfter=10))
+    styles.add(ParagraphStyle(name='SectionX',parent=styles['Heading2'],fontSize=12.5,leading=17,textColor=NAVY,spaceBefore=17,spaceAfter=8,keepWithNext=True))
+    styles.add(ParagraphStyle(name='PolicyX',parent=styles['Heading3'],fontSize=10,leading=14,textColor=NAVY,spaceBefore=12,spaceAfter=4,keepWithNext=True))
+    styles.add(ParagraphStyle(name='BodyX',parent=styles['BodyText'],fontSize=9,leading=13.5,spaceAfter=7))
+    styles.add(ParagraphStyle(name='SmallX',parent=styles['BodyX'],fontSize=8,leading=11.5,textColor=colors.HexColor('#425561')))
+    styles.add(ParagraphStyle(name='CellX',parent=styles['BodyX'],fontSize=8,leading=11,spaceAfter=0))
+    styles.add(ParagraphStyle(name='HeadX',parent=styles['CellX'],fontName='Helvetica-Bold',textColor=colors.white))
+    def p(text,style='BodyX'):return Paragraph(escape(tidy(text,2500)),styles[style])
+    def footer(canvas,doc):
+        canvas.saveState();w,h=doc.pagesize
+        canvas.setStrokeColor(colors.HexColor('#D4E0E3'));canvas.line(18*mm,18*mm,w-18*mm,18*mm)
+        canvas.setFillColor(colors.HexColor('#51626C'));canvas.setFont('Helvetica',8)
+        canvas.drawString(18*mm,13*mm,'School website audit | Evidence and actions')
+        canvas.drawRightString(w-18*mm,13*mm,f'Page {doc.page}');canvas.restoreState()
+    story=[p('School website audit','MainTitleX'),p(data.get('school_url',''),'SmallX')]
     findings=data.get('findings',[]);policies=data.get('policy_reviews',[])
-    story.append(p(f"Reviewed {data.get('pages_examined',0)} web pages, {data.get('pdfs_examined',0)} PDFs and {data.get('docx_examined',0)} Word documents. Identified {len(policies)} policy documents for date review."))
-    story.append(p('Publication topics','SectionX'))
-    rows=[[p('Area','CellX'),p('Evidence','CellX')]]
-    for item in findings:rows.append([p(item.get('area'),'CellX'),p('Text located for review' if item.get('evidence') else 'Not located in scan','CellX')])
-    table=Table(rows,colWidths=[65*mm,105*mm],repeatRows=1)
-    table.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#E6EEF1')),('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,colors.HexColor('#F2F6F7')]),('VALIGN',(0,0),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),6),('BOTTOMPADDING',(0,0),(-1,-1),6)]))
+    warnings=data.get('crawl_warnings',[]);coverage=data.get('link_coverage',{})
+    located=sum(bool(f.get('evidence')) for f in findings)
+    priorities=[(item,*policy_priority(item)) for item in policies]
+    high=[x for x in priorities if x[1]=='High'];review=[x for x in priorities if x[1]=='Review']
+    story.append(p('Executive summary','SectionX'))
+    story.append(p(f"The scan examined {data.get('pages_examined',0)} website pages, {data.get('pdfs_examined',0)} PDF documents and {data.get('docx_examined',0)} Word documents. Potential evidence was found for {located} of {len(findings)} publication topics. {len(policies)} policy documents were identified for review."))
+    story.append(p(f"Policy follow-up: {len(high)} with a stated review date that has passed; {len(review)} needing a date or deadline check. The remaining documents have date evidence, but still require content and approval checks."))
+    if warnings:story.append(p(f'{len(warnings)} crawler warnings were recorded, including inaccessible or unreadable resources. These affect the confidence of the review.'))
+    story.append(p('Priority actions','SectionX'))
+    if high:
+        for item,_,action in high[:12]:story.append(p('HIGH | '+normal_title(item.get('title'))+': '+action))
+    if review:story.append(p(f'Review the {len(review)} policies with missing or ambiguous dates. The detailed policy register identifies each document.'))
+    if not data.get('pdfs_examined'):story.append(p('Investigate document discovery: no PDFs were successfully examined.'))
+    if not high and not review:story.append(p('No date-related priority actions were identified from the extracted evidence. Check document contents and approvals before signing off.'))
+    story.append(p('Website publication review','SectionX'))
+    story.append(p('These findings indicate where supporting information was found. Each topic still needs to be checked against the applicable DfE publication requirements.','SmallX'))
+    rows=[[p('Publication topic','HeadX'),p('Finding','HeadX'),p('Evidence location','HeadX')]]
+    for f in findings:
+        ev=f.get('evidence') or []
+        best=next((e for e in ev if e.get('type') in ('PDF','DOCX')),ev[0] if ev else None)
+        rows.append([p(f.get('area'),'CellX'),p('Evidence located' if ev else 'Not located in scan','CellX'),p(best.get('url') if best else 'Further search needed','CellX')])
+    table=Table(rows,colWidths=[43*mm,37*mm,91*mm],repeatRows=1,hAlign='LEFT')
+    table.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),NAVY),('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,PALE]),('VALIGN',(0,0),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),7),('BOTTOMPADDING',(0,0),(-1,-1),7),('LEFTPADDING',(0,0),(-1,-1),7),('RIGHTPADDING',(0,0),(-1,-1),7)]))
     story.append(table)
-    story.append(p('Policy review dates','SectionX'))
-    if not policies:story.append(p('No eligible PDF or Word policy was successfully identified. Review document discovery and extraction warnings.'))
+    story.append(p('Policy review register','SectionX'))
+    story.append(p('The register records dates taken from policy documents, their page references and the resulting follow-up. Repeated dates within the same document are shown once.','SmallX'))
+    if not policies:story.append(p('No eligible policy documents were extracted. Check the document links and crawler warnings.'))
     for item in policies:
-        story.append(p(item.get('title') or item['url'],'Heading3'))
-        story.append(p(item['url']))
-        if item.get('dates'):
-            for d in item['dates'][:15]:story.append(p(f"{d['label'].replace('_',' ').title()}: {d['date_text']} (document page {d['page']})"))
-        else:story.append(p('No labelled date found in extracted document text. Check the original document, including scanned or graphical tables.'))
-        story.append(p('Review assessment: '+item.get('date_status','Not assessed')+'. This does not confirm policy approval or statutory sufficiency.'))
-    story.append(p('Website images and safeguarding','SectionX'))
-    story.append(p(f"{data.get('images_found',0)} image references identified. Review pupil photographs, permissions and the risk of copying or AI reuse. The checker does not identify children visually."))
-    story.append(p('Scan limitations and follow-up','SectionX'))
-    coverage=data.get('link_coverage',{})
-    story.append(p(f"URLs discovered: {coverage.get('internal_links_discovered','Unknown')}; attempted: {coverage.get('urls_attempted','Unknown')}. A completed discovery queue does not guarantee that every document was readable."))
-    for w in data.get('crawl_warnings',[])[:20]:story.append(p(str(w)[:250]))
-    story.append(p('The findings are evidence-based screening observations, not a definitive DfE legal compliance assessment or Ofsted inspection judgement. Policy contents and approvals must be checked against applicable current rules.'))
-    doc=SimpleDocTemplate(str(path),pagesize=(210*mm,297*mm),leftMargin=19*mm,rightMargin=19*mm,topMargin=18*mm,bottomMargin=21*mm)
+        title=normal_title(item.get('title'))
+        priority,action=policy_priority(item)
+        dates=[];seen=set()
+        for d in item.get('dates',[]):
+            key=(d.get('label'),d.get('date_text'))
+            if key not in seen:seen.add(key);dates.append(d)
+        parts=[p(title,'PolicyX'),p(item.get('url',''),'SmallX')]
+        if dates:
+            parts.append(p('; '.join(f"{d.get('label','Date').replace('_',' ').title()}: {d.get('date_text','')} (p. {d.get('page','?')})" for d in dates[:8])))
+        else:parts.append(p('No labelled date was reliably extracted. The document may require manual inspection or OCR.'))
+        parts.append(p(f'{priority} | {action}'))
+        story.append(KeepTogether(parts))
+    story.append(p('Policy content assessment','SectionX'))
+    content_checks=0
+    for item in policies:
+        checks=item.get('criteria') or []
+        if not checks:continue
+        content_checks+=1
+        story.append(p(normal_title(item.get('title')),'PolicyX'))
+        for c in checks:
+            msg='Evidence on p. '+str(c.get('page')) if c.get('status')=='evidence_found' else 'Not established from extracted text'
+            story.append(p(f"{c.get('criterion','Criterion').title()}: {msg}"))
+    if not content_checks:story.append(p('Detailed policy-content criteria were not included in this scan output. Policy dates alone do not establish whether the document meets its required content. A rule-based content assessment is still needed.'))
+    story.append(p('Website usability and accessibility','SectionX'))
+    story.append(p('Automated WCAG 2.2 AA, mobile layout, keyboard navigation, readability and broken-link testing were not included in this scan. These areas require a separate accessibility and UX assessment.'))
+    story.append(p('Images and safeguarding','SectionX'))
+    story.append(p(f"{data.get('images_found',0)} image references were discovered; {len(data.get('pupil_image_review_candidates',[]))} were flagged by filenames or descriptions for further review. The checker has not visually identified children."))
+    story.append(p('Review any identifiable pupil photographs against the school’s safeguarding arrangements, privacy notices and permissions. Where risk warrants it, consider removal, blurring, replacement or access restrictions to reduce copying and AI reuse.'))
+    story.append(p('Coverage and exceptions','SectionX'))
+    story.append(p(f"Internal URLs discovered: {coverage.get('internal_links_discovered','Unknown')}; URLs attempted: {coverage.get('urls_attempted','Unknown')}; pending: {coverage.get('remaining','Unknown')}. A finished queue does not prove every resource was accessible or all content was extracted."))
+    if warnings:
+        counts=Counter('OCR needed' if 'OCR' in str(w) or 'Image-only' in str(w) else 'HTTP error' if 'HTTP ' in str(w) else 'Extraction or size issue' for w in warnings)
+        story.append(p('Exceptions by type: '+', '.join(f'{k}: {v}' for k,v in counts.items())))
+        story.append(p('Selected exceptions','PolicyX'))
+        for w in warnings[:30]:story.append(p(str(w)[:320],'SmallX'))
+        if len(warnings)>30:story.append(p(f'{len(warnings)-30} further warnings are available in audit.json.','SmallX'))
+    story.append(p('Method, sources and limitations','SectionX'))
+    story.append(p('This is an evidence-based screening audit, not an Ofsted inspection or a certification of statutory compliance. Dates are extracted from document text; the school should confirm the approved version, content, applicable review cycle and current legal requirements.'))
+    for key,url in data.get('sources',{}).items():story.append(p(f'{key.title()}: {url}','SmallX'))
+    doc=SimpleDocTemplate(str(path),pagesize=(210*mm,297*mm),leftMargin=19*mm,rightMargin=19*mm,topMargin=20*mm,bottomMargin=23*mm,title='School website audit',author='School Website Checker')
     doc.build(story,onFirstPage=footer,onLaterPages=footer)
 
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument('--input',required=True);ap.add_argument('--output',required=True);args=ap.parse_args()
-    data=json.loads(Path(args.input).read_text(encoding='utf-8'))
+    parser=argparse.ArgumentParser();parser.add_argument('--input',required=True);parser.add_argument('--output',required=True)
+    args=parser.parse_args();data=json.loads(Path(args.input).read_text(encoding='utf-8'))
     render(data,args.output)
-    Path(args.output).with_name('assessment.json').write_text(json.dumps({'policy_reviews':data.get('policy_reviews',[]),'link_coverage':data.get('link_coverage',{})},indent=2),encoding='utf-8')
+    Path(args.output).with_name('assessment.json').write_text(json.dumps({'policy_reviews':data.get('policy_reviews',[]),'link_coverage':data.get('link_coverage',{}),'findings':data.get('findings',[])},indent=2),encoding='utf-8')
 if __name__=='__main__':main()
