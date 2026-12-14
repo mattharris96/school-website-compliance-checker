@@ -75,7 +75,7 @@ def assess(data,today=None):
         else:
             status='Content indicated';reason='The available excerpts contain the screening terms; accuracy and full statutory coverage remain unverified.'
         findings.append({'area':f.get('area',''),'status':status,'reason':reason,'source':ev[0].get('url','') if ev else '', 'evidence_count':len(ev)})
-    return {'website':data.get('school_url',''),'school_type':data.get('school_type',''),'generated_utc':data.get('generated_utc',''), 'pages_examined':data.get('pages_examined',0),'pdfs_examined':data.get('pdfs_examined',0),'docx_examined':data.get('docx_examined',0),'findings':findings,'policies':policies,'warnings':data.get('crawl_warnings',[]),'coverage':data.get('link_coverage',{}),'image_count':data.get('images_found',0),'image_candidates':len(data.get('pupil_image_review_candidates',[])),'sources':data.get('sources',{})}
+    return {'website':data.get('school_url',''),'school_type':data.get('school_type',''),'generated_utc':data.get('generated_utc',''), 'pages_examined':data.get('pages_examined',0),'pdfs_examined':data.get('pdfs_examined',0),'docx_examined':data.get('docx_examined',0),'findings':findings,'policies':policies,'policy_reviews':data.get('policy_reviews',[]),'warnings':data.get('crawl_warnings',[]),'coverage':data.get('link_coverage',{}),'image_count':data.get('images_found',0),'image_candidates':len(data.get('pupil_image_review_candidates',[])),'sources':data.get('sources',{})}
 
 def render_pdf(result,path):
     navy=colors.HexColor('#17374C'); light=colors.HexColor('#EDF3F5')
@@ -109,6 +109,16 @@ def render_pdf(result,path):
     for policy in result['policies'][:80]:
         story.append(p(policy['url']))
         story.append(p(policy['status']+'. '+policy['reason']))
+    story.append(p('Policy content checks','Section'))
+    if result.get('policy_reviews'):
+        for review in result['policy_reviews'][:80]:
+            story.append(p(review['category']+' | '+review['url']))
+            story.append(p('Review date: '+review['date_status'].replace('_',' ')+'. Content: '+review['content_status'].replace('_',' ')+'.'))
+            for d in review.get('dates',[])[:5]:
+                story.append(p(d['label'].replace('_',' ').title()+': '+d['date_text']+' (PDF page '+str(d['page'])+')'))
+            for c in review.get('criteria',[]):
+                story.append(p(c['criterion'].title()+': '+('Evidence located on page '+str(c['page']) if c['status']=='evidence_found' else 'Not established from extracted text')))
+    else:story.append(p('No policy content assessments were available. Check document discovery and extraction.'))
     story.append(p('Images and safeguarding','Section'))
     story.append(p(f"{result['image_count']} image references recorded; {result['image_candidates']} filename or description matches flagged for review. The checker does not identify children in photographs. Review identifiable pupil images and consider removal or restricted access where appropriate to reduce safeguarding and AI reuse risks."))
     story.append(p('Coverage and exceptions','Section'))
