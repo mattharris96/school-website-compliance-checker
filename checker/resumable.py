@@ -14,6 +14,7 @@ import httpx
 from bs4 import BeautifulSoup
 from docx import Document
 from pypdf import PdfReader
+from .policy_review import review_policy
 
 TOPICS={'Contact details':['contact','telephone'],'Admissions':['admission'],'Behaviour policy':['behaviour policy'],'Complaints procedure':['complaint'],'Curriculum':['curriculum'],'Governance':['governor'],'SEND':['special educational needs','senco'],'Pupil premium':['pupil premium'],'PE and sport premium':['sport premium'],'Equality':['equality'],'Ofsted reports':['ofsted'],'School opening hours':['school hours'],'School uniform':['uniform'],'Charging and remissions':['charging'],'Financial information':['financial'],'Assessment results':['results'],'Safeguarding signposting':['safeguarding'],'Accessibility information':['accessibility']}
 SOURCES={'maintained':'https://www.gov.uk/guidance/what-maintained-schools-must-publish-online','academy':'https://www.gov.uk/guidance/what-academies-free-schools-and-colleges-should-publish-online','ofsted':'https://www.gov.uk/government/publications/school-inspection-toolkit-operating-guide-and-information'}
@@ -96,22 +97,23 @@ def process(state,batch=100,seconds=900,delay=.2,client_factory=httpx.Client):
                         if size>limit:raise ValueError('Document exceeds size limit')
                         chunks.append(part)
                     raw=b''.join(chunks)
-                filekind=kind(url,typ,raw);links=[];text=''
+                filekind=kind(url,typ,raw);links=[];text='';pages=[]
                 if filekind=='PDF':
                     reader=PdfReader(BytesIO(raw),strict=False)
                     if reader.is_encrypted:raise ValueError('Encrypted PDF')
-                    text=' '.join(page.extract_text() or '' for page in reader.pages[:100])[:400000]
+                    pages=[page.extract_text(extraction_mode='layout') or '' for page in reader.pages[:100]]
+                    text=' '.join(pages)[:400000]
                     if not text.strip():state['warnings'].append(f'OCR needed: {url}')
                 elif filekind=='DOCX':
-                    doc=Document(BytesIO(raw));text=' '.join([p.text for p in doc.paragraphs]+[c.text for t in doc.tables for row in t.rows for c in row.cells])[:400000]
+                    doc=Document(BytesIO(raw));text=' '.join([p.text for p in doc.paragraphs]+[c.text for t in doc.tables for row in t.rows for c in row.cells])[:400000];pages=[text]
                     links=[urljoin(url,rel.target_ref) for rel in doc.part.rels.values() if rel.reltype.endswith('/hyperlink')]
                 elif filekind=='HTML':
                     soup=BeautifulSoup(raw,'html.parser');links=[urljoin(url,a['href']) for a in soup.select('a[href]')]
                     state['images'].extend({'page':url,'src':urljoin(url,img.get('src','')),'alt':img.get('alt','')[:120]} for img in soup.select('img[src]')[:200])
                     for t in soup(['script','style']):t.decompose()
-                    text=soup.get_text(' ',strip=True)[:400000]
+                    text=soup.get_text(' ',strip=True)[:400000];pages=[text]
                 enqueue(state,links,origin)
-                if filekind in ('HTML','PDF','DOCX'):state['documents'].append({'url':url,'kind':filekind,'text':text.lower()})
+                if filekind in ('HTML','PDF','DOCX'):state['documents'].append({'url':url,'kind':filekind,'text':text.lower(),'pages':pages})
                 state['seen'].append(url)
             except Exception as e:
                 state['warnings'].append(f'{url}: {type(e).__name__}: {str(e)[:130]}');state['seen'].append(url)
@@ -129,13 +131,13 @@ def build_audit(state):
         findings.append({'area':area,'status':'potential_evidence' if ev else 'not_located','evidence':ev})
     for d in docs:
         if not (re.search('policy|procedure|safeguarding|attendance',d['url'],re.I) or 'policy' in d['text'][:500]):continue
-        dates=[{'context':m.group(0),'date_text':m.group(2)} for m in DATE_RE.finditer(d['text'][:200000])][:15]
-        policies.append({'url':d['url'],'date_evidence':dates})
+        review=review_policy(d)
+        if review:policies.append({'url':d['url'],'date_evidence':[{'context':x['excerpt'],'date_text':x['date_text'],'page':x['page']} for x in review['dates']],'review':review})
     candidates=[x for x in state['images'] if re.search(r'(?i)\b(pupil|child|children|class|student)\b',x['alt']+' '+x['src'])]
     return {'school_url':state['url'],'school_type':state['school_type'],'generated_utc':datetime.now(timezone.utc).isoformat(),
       'pages_examined':sum(d['kind']=='HTML' for d in docs),'pdfs_examined':sum(d['kind']=='PDF' for d in docs),'docx_examined':sum(d['kind']=='DOCX' for d in docs),
       'findings':findings,'policy_documents':policies,'images_found':len(state['images']),'pupil_image_review_candidates':candidates[:100],
-      'crawl_warnings':state['warnings'][:300],'link_coverage':{'internal_links_discovered':state['discovered'],'urls_attempted':len(state['seen']),'remaining':len(state['pending']),'limit_reached':not state['complete']},'sources':{'maintained':'https://www.gov.uk/guidance/what-maintained-schools-must-publish-online','academy':'https://www.gov.uk/guidance/what-academies-free-schools-and-colleges-should-publish-online'}}
+      'policy_reviews':[p['review'] for p in policies], 'crawl_warnings':state['warnings'][:300],'link_coverage':{'internal_links_discovered':state['discovered'],'urls_attempted':len(state['seen']),'remaining':len(state['pending']),'limit_reached':not state['complete']},'sources':{'maintained':'https://www.gov.uk/guidance/what-maintained-schools-must-publish-online','academy':'https://www.gov.uk/guidance/what-academies-free-schools-and-colleges-should-publish-online'}}
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--url',required=True);p.add_argument('--type',choices=['maintained','academy'],default='maintained')
