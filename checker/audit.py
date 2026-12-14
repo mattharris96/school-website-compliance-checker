@@ -229,42 +229,8 @@ def audit(url, school_type='maintained', max_pages=80, max_pdfs=100):
     return {'school_url':url,'school_type':school_type,'generated_utc':datetime.now(timezone.utc).isoformat(),'pages_examined':sum(d['kind']=='HTML' for d in documents),'pdfs_examined':sum(d['kind']=='PDF' for d in documents),'docx_examined':sum(d['kind']=='DOCX' for d in documents),'attachment_urls':[d['url'] for d in documents if d['kind'] in ('PDF','DOCX')],'findings':findings,'policy_documents':policies,'images_found':len(images),'pupil_image_review_candidates':image_candidates[:100],'image_notice':'Image inventory is not computer-vision identification. No determination that any image depicts a child. If identifiable pupils appear, review consent, lawful basis, safeguarding and retention; consider removal or restricted access to reduce reuse and AI scraping exposure.','link_coverage':{'internal_links_discovered':len(discovered_links),'urls_attempted':len(visited),'limit_reached':bool(queue) or html_count>=max_pages or pdf_count>=max_pdfs,'note':'Bounded crawl; not every link is necessarily checked.'},'crawl_warnings':errors[:100],'ux':ux,'sources':SOURCES,'limitations':'Evidence discovery, not legal certification or an Ofsted judgement. Applicability, completeness, accuracy, currency, UX accessibility and linked external sites require further assessment. Image-only PDFs require OCR.'}
 
 def make_pdf(result, path):
-    styles=getSampleStyleSheet()
-    doc=SimpleDocTemplate(str(path),pagesize=(595,842),rightMargin=44,leftMargin=44,topMargin=45,bottomMargin=45)
-    story=[Paragraph('School website evidence review',styles['Title']),Spacer(1,12)]
-    for key in ('school_url','school_type','generated_utc','pages_examined','pdfs_examined','docx_examined'):
-        story.append(Paragraph(f'<b>{escape(key.replace("_"," ").title())}:</b> {escape(str(result.get(key, 0)))}',styles['BodyText']))
-    story.extend([Spacer(1,12),Paragraph('<b>Important limitations</b>',styles['Heading2']),Paragraph(escape(result['limitations']),styles['BodyText']),Spacer(1,12),Paragraph('Publication evidence indicators',styles['Heading2'])])
-    for f in result['findings']:
-        parts=[Paragraph(escape(f['area'])+' - '+escape(f['status'].replace('_',' ')),styles['Heading3'])]
-        if f['evidence']:
-            for ev in f['evidence'][:3]:
-                parts.append(Paragraph('<b>'+escape(ev['type'])+'</b> '+escape(ev['url']),styles['BodyText']))
-                parts.append(Paragraph(escape(ev['snippet'][:220]),styles['BodyText']))
-        else:parts.append(Paragraph('No matching text found within the crawl limits. This is not proof of absence.',styles['BodyText']))
-        parts.append(Paragraph('Manual verification required. Source: '+escape(f['source']),styles['BodyText']))
-        story.extend(parts+[Spacer(1,7)])
-    story.append(Paragraph('Attachment inventory',styles['Heading2']))
-    for link in result.get('attachment_urls',[]):
-        story.append(Paragraph(escape(link),styles['BodyText']))
-    story.append(Paragraph('Policy document dates and review status',styles['Heading2']))
-    for policy in result.get('policy_documents',[]):
-        story.append(Paragraph(escape(policy['url']),styles['BodyText']))
-        story.append(Paragraph('Currency: manual review required. '+escape('; '.join(d['context'][:110] for d in policy['date_evidence'][:3]) or 'No labelled dates found.'),styles['BodyText']))
-    story.append(Paragraph('Images and safeguarding information',styles['Heading2']))
-    story.append(Paragraph(f"Images discovered: {result.get('images_found',0)}; text/filename pupil-image review candidates: {len(result.get('pupil_image_review_candidates',[]))}. No visual identification was performed.",styles['BodyText']))
-    story.append(Paragraph(escape(result.get('image_notice','')),styles['BodyText']))
-    for item in result.get('pupil_image_review_candidates',[])[:25]:
-        story.append(Paragraph(escape(item['page']+' : '+item['image_url']),styles['BodyText']))
-    story.append(Paragraph('Link coverage',styles['Heading2']))
-    story.append(Paragraph(escape(str(result.get('link_coverage',{}))),styles['BodyText']))
-    story.append(Paragraph('UX and accessibility review',styles['Heading2']))
-    story.append(Paragraph('Automated UX/accessibility audit is not implemented in this release. Do not interpret missing results as a pass. Perform WCAG 2.2 AA, mobile, navigation, readability and keyboard testing separately.',styles['BodyText']))
-    story.append(Paragraph('Crawl warnings',styles['Heading2']))
-    for err in result['crawl_warnings'][:30]:story.append(Paragraph(escape(err),styles['BodyText']))
-    story.append(Paragraph('Primary references',styles['Heading2']))
-    for key,value in result['sources'].items():story.append(Paragraph(escape(key)+': '+escape(value),styles['BodyText']))
-    doc.build(story)
+    from .report import make_pdf as render_report
+    return render_report(result, path)
 
 def main():
     ap=argparse.ArgumentParser()
