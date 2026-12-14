@@ -124,6 +124,13 @@ jobs:
             --input reports/audit.json \
             --output reports/compliance-evidence-report.pdf
 
+      - name: Review policy content and website quality signals
+        if: ${{ hashFiles('reports/checkpoint.json') != '' }}
+        run: |
+          python -m checker.extended_checks \
+            --checkpoint reports/checkpoint.json \
+            --out reports/extended-checks.json
+
       - name: Assess DfE publication evidence and append compliance screening
         if: ${{ hashFiles('reports/audit.json') != '' && hashFiles('reports/compliance-evidence-report.pdf') != '' }}
         run: |
@@ -131,6 +138,7 @@ jobs:
             --audit reports/audit.json \
             --checkpoint reports/checkpoint.json \
             --out reports/compliance-screening.json \
+            --extended reports/extended-checks.json \
             --appendix reports/compliance-appendix.pdf \
             --merge-with reports/compliance-evidence-report.pdf
 
@@ -218,6 +226,7 @@ jobs:
             reports/audit.json
             reports/assessment.json
             reports/compliance-screening.json
+            reports/extended-checks.json
             reports/branding.json
           if-no-files-found: warn
           retention-days: 14
