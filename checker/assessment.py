@@ -8,6 +8,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER
+from reportlab.platypus import PageBreak
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether
@@ -29,11 +31,18 @@ def policy_priority(item):
     if 'manual' in status.lower():return ('Review','Term-based deadline needs confirmation against the school calendar.')
     return ('Routine','Review date recorded; check policy content and approval separately.')
 
-def render(data,path):
+def render(data,path,branding=None):
+    branding=branding or {}
+    primary=branding.get("primary", "#17394F")
+    accent=branding.get("accent", "#087D85")
+    try:
+        brand_navy=colors.HexColor(primary);brand_accent=colors.HexColor(accent)
+    except ValueError:
+        brand_navy=NAVY;brand_accent=TEAL
     styles=getSampleStyleSheet()
-    styles.add(ParagraphStyle(name='MainTitleX',parent=styles['Title'],fontName='Helvetica-Bold',fontSize=21,leading=25,textColor=NAVY,spaceAfter=10))
-    styles.add(ParagraphStyle(name='SectionX',parent=styles['Heading2'],fontSize=12.5,leading=17,textColor=NAVY,spaceBefore=17,spaceAfter=8,keepWithNext=True))
-    styles.add(ParagraphStyle(name='PolicyX',parent=styles['Heading3'],fontSize=10,leading=14,textColor=NAVY,spaceBefore=12,spaceAfter=4,keepWithNext=True))
+    styles.add(ParagraphStyle(name='MainTitleX',parent=styles['Title'],fontName='Helvetica-Bold',fontSize=21,leading=25,textColor=brand_navy,spaceAfter=10))
+    styles.add(ParagraphStyle(name='SectionX',parent=styles['Heading2'],fontSize=12.5,leading=17,textColor=brand_navy,spaceBefore=17,spaceAfter=8,keepWithNext=True))
+    styles.add(ParagraphStyle(name='PolicyX',parent=styles['Heading3'],fontSize=10,leading=14,textColor=brand_navy,spaceBefore=12,spaceAfter=4,keepWithNext=True))
     styles.add(ParagraphStyle(name='BodyX',parent=styles['BodyText'],fontSize=9,leading=13.5,spaceAfter=7))
     styles.add(ParagraphStyle(name='SmallX',parent=styles['BodyX'],fontSize=8,leading=11.5,textColor=colors.HexColor('#425561')))
     styles.add(ParagraphStyle(name='CellX',parent=styles['BodyX'],fontSize=8,leading=11,spaceAfter=0))
@@ -45,7 +54,14 @@ def render(data,path):
         canvas.setFillColor(colors.HexColor('#51626C'));canvas.setFont('Helvetica',8)
         canvas.drawString(18*mm,13*mm,'School website audit | Evidence and actions')
         canvas.drawRightString(w-18*mm,13*mm,f'Page {doc.page}');canvas.restoreState()
-    story=[p('School website audit','MainTitleX'),p(data.get('school_url',''),'SmallX')]
+    school=branding.get('school_name') or (urlsplit(data.get('school_url','')).hostname or 'School website')
+    created=data.get('generated_utc','')[:10] or date.today().isoformat()
+    try:created=date.fromisoformat(created).strftime('%d %B %Y')
+    except ValueError:pass
+    styles.add(ParagraphStyle(name='CoverSchoolX',parent=styles['Title'],fontName='Helvetica-Bold',fontSize=26,leading=33,textColor=brand_navy,alignment=1,spaceAfter=18))
+    styles.add(ParagraphStyle(name='CoverSubX',parent=styles['Title'],fontSize=17,leading=24,textColor=brand_accent,alignment=1,spaceAfter=18))
+    styles.add(ParagraphStyle(name='CoverDateX',parent=styles['BodyX'],fontSize=12,leading=18,alignment=1))
+    story=[Spacer(1,65*mm),p(school,'CoverSchoolX'),p('School Website Compliance Check','CoverSubX'),p('Report created: '+created,'CoverDateX'),Spacer(1,13*mm),p(data.get('school_url',''),'CoverDateX'),PageBreak(),p('School website audit','MainTitleX'),p(data.get('school_url',''),'SmallX')]
     findings=data.get('findings',[]);policies=data.get('policy_reviews',[])
     warnings=data.get('crawl_warnings',[]);coverage=data.get('link_coverage',{})
     located=sum(bool(f.get('evidence')) for f in findings)
@@ -69,7 +85,7 @@ def render(data,path):
         best=next((e for e in ev if e.get('type') in ('PDF','DOCX')),ev[0] if ev else None)
         rows.append([p(f.get('area'),'CellX'),p('Evidence located' if ev else 'Not located in scan','CellX'),p(best.get('url') if best else 'Further search needed','CellX')])
     table=Table(rows,colWidths=[43*mm,37*mm,91*mm],repeatRows=1,hAlign='LEFT')
-    table.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),NAVY),('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,PALE]),('VALIGN',(0,0),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),7),('BOTTOMPADDING',(0,0),(-1,-1),7),('LEFTPADDING',(0,0),(-1,-1),7),('RIGHTPADDING',(0,0),(-1,-1),7)]))
+    table.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),brand_navy),('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,PALE]),('VALIGN',(0,0),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),7),('BOTTOMPADDING',(0,0),(-1,-1),7),('LEFTPADDING',(0,0),(-1,-1),7),('RIGHTPADDING',(0,0),(-1,-1),7)]))
     story.append(table)
     story.append(p('Policy review register','SectionX'))
     story.append(p('The register records dates taken from policy documents, their page references and the resulting follow-up. Repeated dates within the same document are shown once.','SmallX'))
@@ -118,8 +134,9 @@ def render(data,path):
     doc.build(story,onFirstPage=footer,onLaterPages=footer)
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--input',required=True);parser.add_argument('--output',required=True)
+    parser=argparse.ArgumentParser();parser.add_argument('--input',required=True);parser.add_argument('--output',required=True);parser.add_argument('--branding',default='reports/branding.json')
     args=parser.parse_args();data=json.loads(Path(args.input).read_text(encoding='utf-8'))
-    render(data,args.output)
+    branding=json.loads(Path(args.branding).read_text(encoding='utf-8')) if Path(args.branding).exists() else {}
+    render(data,args.output,branding)
     Path(args.output).with_name('assessment.json').write_text(json.dumps({'policy_reviews':data.get('policy_reviews',[]),'link_coverage':data.get('link_coverage',{}),'findings':data.get('findings',[])},indent=2),encoding='utf-8')
 if __name__=='__main__':main()
