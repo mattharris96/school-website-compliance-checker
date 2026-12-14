@@ -1,14 +1,14 @@
-name: Resumable school website audit
+name: Resumable school website compliance audit
 
 on:
   workflow_dispatch:
     inputs:
       school_url:
-        description: 'Public school website URL'
+        description: Public school website URL
         required: true
         type: string
       school_type:
-        description: 'School type'
+        description: School type
         required: true
         default: maintained
         type: choice
@@ -16,7 +16,7 @@ on:
           - maintained
           - academy
       resume_run_id:
-        description: 'Previous run ID to resume (optional)'
+        description: Previous run ID for checkpoint resume (optional)
         required: false
         default: ''
         type: string
@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
-      - name: Checkout
+      - name: Check out repository
         uses: actions/checkout@v4
 
       - name: Set up Python
@@ -39,12 +39,14 @@ jobs:
           python-version: '3.15'
 
       - name: Install dependencies
-        run: python -m pip install -r requirements.txt
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip check
 
-      - name: Run tests
+      - name: Run automated tests
         run: python -m pytest -q
 
-      - name: Restore previous checkpoint
+      - name: Restore previous crawl checkpoint
         if: ${{ inputs.resume_run_id != '' }}
         uses: actions/download-artifact@v4
         with:
@@ -68,13 +70,12 @@ jobs:
               --out reports \
               --batch-size 100 \
               --max-seconds 300
-            if test -f reports/audit.json; then
-              echo "Discovered queue completed"
+            if test -s reports/audit.json; then
               break
             fi
           done
 
-      - name: Build interim audit JSON when crawl is incomplete
+      - name: Build interim evidence JSON if crawl remains incomplete
         if: ${{ hashFiles('reports/audit.json') == '' && hashFiles('reports/checkpoint.json') != '' }}
         run: |
           python - <<'PY'
@@ -87,7 +88,7 @@ jobs:
           result['report_status'] = 'INTERIM - CRAWL INCOMPLETE'
           result['link_coverage']['limit_reached'] = True
           Path('reports/audit.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
-          print(f"Interim report: {len(state['pending'])} URLs still pending")
+          print(f"Interim audit: {len(state['pending'])} URLs pending")
           PY
 
       - name: Set report status
@@ -98,14 +99,15 @@ jobs:
           from pathlib import Path
           p = Path('reports/audit.json')
           data = json.loads(p.read_text(encoding='utf-8'))
-          if data.get('link_coverage', {}).get('remaining', 0):
+          coverage = data.get('link_coverage', {})
+          if coverage.get('remaining', 0) or coverage.get('limit_reached', False):
               data['report_status'] = 'INTERIM - CRAWL INCOMPLETE'
           else:
               data['report_status'] = 'DISCOVERY QUEUE COMPLETE - REVIEW EXCEPTIONS'
           p.write_text(json.dumps(data, indent=2), encoding='utf-8')
           PY
 
-      - name: Read school website branding
+      - name: Read school website branding if available
         if: ${{ hashFiles('reports/audit.json') != '' }}
         continue-on-error: true
         env:
@@ -115,44 +117,63 @@ jobs:
             python -m checker.branding --url "$TARGET" --out reports/branding.json
           fi
 
-      - name: Generate PDF report
+      - name: Generate professional PDF
         if: ${{ hashFiles('reports/audit.json') != '' }}
         run: |
           python -m checker.assessment \
             --input reports/audit.json \
             --output reports/compliance-evidence-report.pdf
-          test -s reports/compliance-evidence-report.pdf
 
-      - name: Label interim PDF clearly
+      - name: Assess DfE publication evidence and append compliance screening
+        if: ${{ hashFiles('reports/audit.json') != '' && hashFiles('reports/compliance-evidence-report.pdf') != '' }}
+        run: |
+          python -m checker.compliance_rules \
+            --audit reports/audit.json \
+            --checkpoint reports/checkpoint.json \
+            --out reports/compliance-screening.json \
+            --appendix reports/compliance-appendix.pdf \
+            --merge-with reports/compliance-evidence-report.pdf
+
+      - name: Mark incomplete reports as interim
         if: ${{ hashFiles('reports/compliance-evidence-report.pdf') != '' }}
         run: |
           python - <<'PY'
           import json
-          from pathlib import Path
           from io import BytesIO
+          from pathlib import Path
           from pypdf import PdfReader, PdfWriter
           from reportlab.pdfgen import canvas
-          from reportlab.lib.pagesizes import A4
 
           data = json.loads(Path('reports/audit.json').read_text(encoding='utf-8'))
           if data.get('report_status', '').startswith('INTERIM'):
               path = Path('reports/compliance-evidence-report.pdf')
-              reader = PdfReader(str(path))
               writer = PdfWriter()
-              for page in reader.pages:
+              for page in PdfReader(str(path)).pages:
                   packet = BytesIO()
                   c = canvas.Canvas(packet, pagesize=(float(page.mediabox.width), float(page.mediabox.height)))
-                  c.setFillColorRGB(0.65, 0.14, 0.14)
-                  c.setFont('Helvetica-Bold', 9)
-                  c.drawString(36, float(page.mediabox.height) - 24,
+                  c.setFillColorRGB(.65, .14, .14)
+                  c.setFont('Helvetica-Bold', 8)
+                  c.drawString(32, float(page.mediabox.height) - 24,
                                'INTERIM REPORT - SCAN INCOMPLETE - NOT FOR COMPLIANCE SIGN-OFF')
                   c.save()
                   packet.seek(0)
-                  overlay = PdfReader(packet).pages[0]
-                  page.merge_page(overlay)
+                  page.merge_page(PdfReader(packet).pages[0])
                   writer.add_page(page)
               with path.open('wb') as output:
                   writer.write(output)
+          PY
+
+      - name: Verify report PDF
+        if: ${{ hashFiles('reports/compliance-evidence-report.pdf') != '' }}
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from pypdf import PdfReader
+          path = Path('reports/compliance-evidence-report.pdf')
+          assert path.stat().st_size > 0, 'PDF is empty'
+          pages = len(PdfReader(str(path)).pages)
+          assert pages > 0, 'PDF has no pages'
+          print(f'Verified PDF: {pages} pages, {path.stat().st_size} bytes')
           PY
 
       - name: Publish run summary
@@ -162,23 +183,23 @@ jobs:
           import json
           import os
           from pathlib import Path
-          d = json.loads(Path('reports/audit.json').read_text(encoding='utf-8'))
-          remaining = d.get('link_coverage', {}).get('remaining', 0)
+          data = json.loads(Path('reports/audit.json').read_text(encoding='utf-8'))
+          pending = data.get('link_coverage', {}).get('remaining', 0)
           lines = [
-              '## School website audit',
-              f"**Status:** {d.get('report_status', 'Unknown')}",
-              f"**HTML pages:** {d.get('pages_examined', 0)}",
-              f"**PDFs:** {d.get('pdfs_examined', 0)}",
-              f"**URLs pending:** {remaining}",
-              'Download **school-compliance-report** from Artifacts for the PDF and JSON.',
+              '## School website compliance evidence audit',
+              f"**Status:** {data.get('report_status', 'Unknown')}",
+              f"**Pages reviewed:** {data.get('pages_examined', 0)}",
+              f"**PDFs reviewed:** {data.get('pdfs_examined', 0)}",
+              f"**URLs pending:** {pending}",
+              'Download **school-compliance-report** from the Artifacts section.',
           ]
-          if remaining:
-              lines.append(f"To continue, rerun with the same URL/type and `resume_run_id={os.environ['GITHUB_RUN_ID']}`.")
-          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
+          if pending:
+              lines.append(f"Resume with the same URL and school type, using `resume_run_id={os.environ['GITHUB_RUN_ID']}`.")
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
               f.write('\n\n'.join(lines) + '\n')
           PY
 
-      - name: Upload checkpoint
+      - name: Upload resumable checkpoint
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -187,7 +208,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: Upload PDF and evidence
+      - name: Upload PDF and assessment evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -196,6 +217,7 @@ jobs:
             reports/compliance-evidence-report.pdf
             reports/audit.json
             reports/assessment.json
+            reports/compliance-screening.json
             reports/branding.json
           if-no-files-found: warn
           retention-days: 14
