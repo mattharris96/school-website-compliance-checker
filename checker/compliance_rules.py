@@ -101,7 +101,8 @@ def assess(audit,documents):
             'ofsted_context':{'status':'Not an inspection judgement','source':OFSTED},
             'sources':[source,OFSTED]}
 
-def render_appendix(result,path):
+def render_appendix(result,path,extended=None):
+    extended=extended or {}
     styles=getSampleStyleSheet()
     styles.add(ParagraphStyle(name='AuditSection',parent=styles['Heading2'],textColor=colors.HexColor('#17394F'),spaceBefore=12,spaceAfter=6))
     styles.add(ParagraphStyle(name='AuditBody',parent=styles['BodyText'],fontSize=9,leading=13,spaceAfter=5))
@@ -116,6 +117,22 @@ def render_appendix(result,path):
         if item['evidence_url']:story.append(para('Evidence: '+item['evidence_url']))
         if item['missing_elements']:story.append(para('Further checks: '+', '.join(item['missing_elements'])))
         story.append(para('Reference: '+item['source']))
+    story.append(para('Policy content screening by document','AuditSection'))
+    policy_items=extended.get('policy_content',[])
+    if policy_items:
+        for item in policy_items[:100]:
+            story.append(para(item.get('title') or item.get('url'),'AuditSection'))
+            story.append(para('Document: '+str(item.get('url',''))))
+            for check in item.get('checks',[]):
+                label='Evidence on page '+str(check['page']) if check.get('page') else 'Not established from extracted text'
+                story.append(para(check['criterion'].title()+': '+label))
+                if check.get('excerpt'):story.append(para('Excerpt: '+check['excerpt'][:220]))
+    else:story.append(para('No eligible document-level content screens available.','AuditBody'))
+    quality=extended.get('website_quality',{})
+    story.append(para('Website quality observations','AuditSection'))
+    story.append(para('Images without descriptive alt text in captured HTML: '+str(quality.get('images_without_alt_attribute_text','Not assessed'))))
+    story.append(para('Observed broken links: '+str(len(quality.get('broken_links_observed',[])))))
+    story.append(para('Automated WCAG and PDF accessibility certification: not performed.'))
     story.append(para('Policy assurance','AuditSection'))
     story.append(para(f"{len(result['policy_reviews'])} policy review records available. Dates and approval require review of the actual policy text and applicable review cycle."))
     story.append(para('Accessibility and safeguarding','AuditSection'))
@@ -141,12 +158,14 @@ def main():
     ap.add_argument('--out',default='reports/compliance-screening.json')
     ap.add_argument('--appendix',default='reports/compliance-appendix.pdf')
     ap.add_argument('--merge-with')
+    ap.add_argument('--extended')
     args=ap.parse_args()
     audit=json.loads(Path(args.audit).read_text(encoding='utf-8'))
     docs=documents_from_checkpoint(args.checkpoint) if args.checkpoint and Path(args.checkpoint).exists() else documents_from_audit(audit)
     result=assess(audit,docs)
     out=Path(args.out);out.parent.mkdir(parents=True,exist_ok=True);out.write_text(json.dumps(result,indent=2),encoding='utf-8')
-    render_appendix(result,args.appendix)
+    extended=json.loads(Path(args.extended).read_text(encoding='utf-8')) if args.extended and Path(args.extended).exists() else {}
+    render_appendix(result,args.appendix,extended)
     if args.merge_with:merge_pdf(args.merge_with,args.appendix)
     print(f"Screened {len(result['findings'])} topics using {len(docs)} available document records")
 if __name__=='__main__':main()
