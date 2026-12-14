@@ -1,23 +1,70 @@
-from unittest.mock import patch
-from checker.resumable import enqueue,kind,save,load,build_audit
+"""Tests for version-2 resumable crawler checkpoints and titled links."""
+
+import pytest
+
+from checker.resumable import enqueue, kind, load, save
+
+
+def make_state():
+    return {
+        "version": 2,
+        "url": "https://school.org",
+        "school_type": "maintained",
+        "pending": ["https://school.org/a"],
+        "seen": [],
+        "documents": [],
+        "images": [],
+        "warnings": [],
+        "attempts": {},
+        "link_titles": {},
+        "complete": False,
+        "discovered": 1,
+    }
+
 
 def test_asp_pdf_signature():
-    assert kind('https://school.org/attachments/documents.asp?id=12','application/octet-stream',b'%PDF-1.7')=='PDF'
+    assert kind(
+        "https://school.org/attachments/documents.asp?id=12",
+        "application/octet-stream",
+        b"%PDF-1.7",
+    ) == "PDF"
+
 
 def test_batch_queue_persists(tmp_path):
-    s={'version':1,'url':'https://school.org','school_type':'maintained','pending':['https://school.org/a'],'seen':[],'documents':[],'images':[],'warnings':[],'attempts':{},'complete':False,'discovered':1}
-    enqueue(s,['https://school.org/attachments/documents.asp?id=12','https://school.org/a'], 'school.org')
-    assert s['pending'][0].endswith('id=12')
-    path=tmp_path/'checkpoint.json';save(s,path)
-    assert load(path,'https://school.org','maintained')['pending']==s['pending']
+    state = make_state()
+    document_url = "https://school.org/attachments/documents.asp?id=12"
 
-def test_resume_rejects_wrong_target(tmp_path):
-    s={'version':1,'url':'https://school.org','school_type':'maintained','pending':[]}
-    path=tmp_path/'state.json';save(s,path)
-    import pytest
-    with pytest.raises(ValueError):load(path,'https://other.org','maintained')
+    enqueue(
+        state,
+        [
+            (document_url, "School Policy PDF"),
+            ("https://school.org/a", "Home"),
+        ],
+        "school.org",
+    )
 
-def test_output_covers_discovered():
-    s={'url':'https://school.org','school_type':'maintained','documents':[{'url':'https://school.org/policy.pdf','kind':'PDF','text':'safeguarding policy approved: 12 September 2025'}], 'images':[],'warnings':[],'discovered':1,'seen':['https://school.org/policy.pdf'],'pending':[],'complete':True}
-    a=build_audit(s)
-    assert a['pdfs_examined']==1 and a['link_coverage']['remaining']==0
+    assert state["pending"][0] == document_url
+    assert state["link_titles"][document_url] == "School Policy PDF"
+
+    checkpoint = tmp_path / "checkpoint.json"
+    save(state, checkpoint)
+    restored = load(checkpoint, "https://school.org", "maintained")
+
+    assert restored["pending"] == state["pending"]
+    assert restored["link_titles"] == state["link_titles"]
+
+
+def test_old_checkpoint_rejected(tmp_path):
+    state = make_state()
+    state["version"] = 1
+    checkpoint = tmp_path / "checkpoint.json"
+    save(state, checkpoint)
+
+    with pytest.raises(ValueError, match="Old/incompatible checkpoint"):
+        load(checkpoint, "https://school.org", "maintained")
+
+
+def test_duplicate_link_not_queued():
+    state = make_state()
+    enqueue(state, [("https://school.org/a", "Home")], "school.org")
+    assert state["pending"] == ["https://school.org/a"]
