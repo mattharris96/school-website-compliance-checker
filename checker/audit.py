@@ -14,6 +14,7 @@ from urllib.robotparser import RobotFileParser
 import httpx
 from bs4 import BeautifulSoup
 from pypdf import PdfReader
+from docx import Document
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
 from xml.sax.saxutils import escape
@@ -57,6 +58,41 @@ def validate(url):
         raise ValueError('Non-public address blocked')
     return p
 
+DATE_PATTERNS = [
+    re.compile(r"(?i)\b(?:approved|adopted|ratified|reviewed|updated|issued|published|effective|next review|review due|review date)\s*(?:date|on|:|-)?\s*(\d{1,2}[ /.-]\d{1,2}[ /.-]20\d{2}|20\d{2}[/-]\d{1,2}[/-]\d{1,2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+20\d{2})"),
+    re.compile(r"(?i)\b(?:approved|adopted|ratified|reviewed|updated|issued|published|effective|next review|review due|review date)\s*(?:date|on|:|-)?\s*(\d{1,2}\s+[a-z]+\s+20\d{2})"),
+]
+POLICY_TERMS = ('policy','procedure','safeguarding','send','complaints','behaviour','admissions','equality','curriculum','charging','privacy','attendance','anti-bullying')
+
+def policy_dates(text):
+    """Return labelled date excerpts, not unverified assertions of currency."""
+    hits=[]
+    for pattern in DATE_PATTERNS:
+        for m in pattern.finditer(text[:250000]):
+            hits.append({'date_text':m.group(1),'context':text[max(0,m.start()-45):m.end()+45].strip()})
+            if len(hits)>=12:return hits
+    return hits
+
+def document_review(doc):
+    url=doc['url']; text=doc['text']
+    if not any(t in url.lower() for t in POLICY_TERMS) and not any(t in text[:700] for t in ('policy','procedure')):
+        return None
+    dates=policy_dates(text)
+    return {'url':url,'format':doc['kind'],'date_evidence':dates,
+            'currency_status':'manual_review_required',
+            'note':'Dates are extracted as labelled text. Review cycle, approval authority and currentness cannot be certified automatically.' if dates else 'No explicit labelled policy dates found; inspect document manually.'}
+
+def image_inventory(soup, page_url):
+    found=[]
+    for img in soup.select('img[src], img[data-src]'):
+        src=img.get('src') or img.get('data-src') or ''
+        if src.startswith('data:'):continue
+        alt=img.get('alt','')
+        found.append({'page':page_url,'image_url':urljoin(page_url,src),'alt':alt[:180],
+                      'possible_pupil_image':bool(re.search(r'(?i)\b(pupil|student|child|children|class photo|school trip|year [0-9])\b',alt+' '+src)),
+                      'assessment':'requires_visual_review'})
+    return found
+
 def audit(url, school_type='maintained', max_pages=35, max_pdfs=20):
     if school_type not in ('maintained','academy'):
         raise ValueError('Unsupported school type')
@@ -80,6 +116,8 @@ def audit(url, school_type='maintained', max_pages=35, max_pdfs=20):
         visited=set()
         documents=[]
         errors=[]
+        images=[]
+        discovered_links=set()
         pdf_count=0
         while queue and len(visited)<max_pages+max_pdfs:
             target=urldefrag(queue.pop(0))[0]
@@ -104,8 +142,9 @@ def audit(url, school_type='maintained', max_pages=35, max_pdfs=20):
                         continue
                     typ=response.headers.get('content-type','').lower()
                     is_pdf='application/pdf' in typ or urlsplit(target).path.lower().endswith('.pdf')
+                    is_docx='application/vnd.openxmlformats-officedocument.wordprocessingml.document' in typ or urlsplit(target).path.lower().endswith('.docx')
                     if is_pdf and pdf_count>=max_pdfs: continue
-                    limit=8_000_000 if is_pdf else 2_000_000
+                    limit=8_000_000 if (is_pdf or is_docx) else 2_000_000
                     chunks=[]; size=0
                     for chunk in response.iter_bytes():
                         size+=len(chunk)
@@ -121,14 +160,21 @@ def audit(url, school_type='maintained', max_pages=35, max_pdfs=20):
                     text=' '.join((page.extract_text() or '') for page in reader.pages[:80])[:350000]
                     if not text.strip(): errors.append(f'PDF has no extractable text (OCR required): {target}')
                     documents.append({'url':target,'kind':'PDF','text':text.lower()})
+                elif is_docx:
+                    word=Document(BytesIO(raw))
+                    text=' '.join(p.text for p in word.paragraphs)[:350000]
+                    documents.append({'url':target,'kind':'DOCX','text':text.lower()})
                 elif 'text/html' in typ:
                     soup=BeautifulSoup(raw,'html.parser')
                     for t in soup(['script','style']):t.decompose()
+                    images.extend(image_inventory(soup,target))
                     text=soup.get_text(' ',strip=True)[:350000].lower()
                     documents.append({'url':target,'kind':'HTML','text':text})
                     for a in soup.select('a[href]'):
                         link=urldefrag(urljoin(target,a.get('href','')))[0]
                         p=urlsplit(link)
+                        if p.hostname==origin and p.scheme in ('http','https'):
+                            discovered_links.add(link)
                         if p.hostname==origin and p.scheme in ('http','https') and link not in visited and link not in queue and len(queue)<250:
                             queue.append(link)
             except Exception as exc:
@@ -143,8 +189,10 @@ def audit(url, school_type='maintained', max_pages=35, max_pdfs=20):
                 evidence.append({'url':doc['url'],'type':doc['kind'],'snippet':snippet})
             if len(evidence)>=4:break
         findings.append({'area':title,'status':'potential_evidence' if evidence else 'not_located', 'evidence':evidence,'requires_human_review':True,'source':SOURCES[school_type]})
+    policies=[r for doc in documents if (r:=document_review(doc))]
+    image_candidates=[i for i in images if i['possible_pupil_image']]
     ux={'pages_with_title':None,'images_missing_alt':None,'broken_links':'not_tested','keyboard_access':'not_tested','contrast':'not_tested','mobile_responsiveness':'not_tested'}
-    return {'school_url':url,'school_type':school_type,'generated_utc':datetime.now(timezone.utc).isoformat(),'pages_examined':sum(d['kind']=='HTML' for d in documents),'pdfs_examined':sum(d['kind']=='PDF' for d in documents),'findings':findings,'crawl_warnings':errors[:100],'ux':ux,'sources':SOURCES,'limitations':'Evidence discovery, not legal certification or an Ofsted judgement. Applicability, completeness, accuracy, currency, UX accessibility and linked external sites require further assessment. Image-only PDFs require OCR.'}
+    return {'school_url':url,'school_type':school_type,'generated_utc':datetime.now(timezone.utc).isoformat(),'pages_examined':sum(d['kind']=='HTML' for d in documents),'pdfs_examined':sum(d['kind']=='PDF' for d in documents),'findings':findings,'policy_documents':policies,'images_found':len(images),'pupil_image_review_candidates':image_candidates[:100],'image_notice':'Image inventory is not computer-vision identification. No determination that any image depicts a child. If identifiable pupils appear, review consent, lawful basis, safeguarding and retention; consider removal or restricted access to reduce reuse and AI scraping exposure.','link_coverage':{'internal_links_discovered':len(discovered_links),'urls_attempted':len(visited),'limit_reached':bool(queue),'note':'Bounded crawl; not every link is necessarily checked.'},'crawl_warnings':errors[:100],'ux':ux,'sources':SOURCES,'limitations':'Evidence discovery, not legal certification or an Ofsted judgement. Applicability, completeness, accuracy, currency, UX accessibility and linked external sites require further assessment. Image-only PDFs require OCR.'}
 
 def make_pdf(result, path):
     styles=getSampleStyleSheet()
@@ -162,6 +210,17 @@ def make_pdf(result, path):
         else:parts.append(Paragraph('No matching text found within the crawl limits. This is not proof of absence.',styles['BodyText']))
         parts.append(Paragraph('Manual verification required. Source: '+escape(f['source']),styles['BodyText']))
         story.extend(parts+[Spacer(1,7)])
+    story.append(Paragraph('Policy document dates and review status',styles['Heading2']))
+    for policy in result.get('policy_documents',[]):
+        story.append(Paragraph(escape(policy['url']),styles['BodyText']))
+        story.append(Paragraph('Currency: manual review required. '+escape('; '.join(d['context'][:110] for d in policy['date_evidence'][:3]) or 'No labelled dates found.'),styles['BodyText']))
+    story.append(Paragraph('Images and safeguarding information',styles['Heading2']))
+    story.append(Paragraph(f"Images discovered: {result.get('images_found',0)}; text/filename pupil-image review candidates: {len(result.get('pupil_image_review_candidates',[]))}. No visual identification was performed.",styles['BodyText']))
+    story.append(Paragraph(escape(result.get('image_notice','')),styles['BodyText']))
+    for item in result.get('pupil_image_review_candidates',[])[:25]:
+        story.append(Paragraph(escape(item['page']+' : '+item['image_url']),styles['BodyText']))
+    story.append(Paragraph('Link coverage',styles['Heading2']))
+    story.append(Paragraph(escape(str(result.get('link_coverage',{}))),styles['BodyText']))
     story.append(Paragraph('UX and accessibility review',styles['Heading2']))
     story.append(Paragraph('Automated UX/accessibility audit is not implemented in this release. Do not interpret missing results as a pass. Perform WCAG 2.2 AA, mobile, navigation, readability and keyboard testing separately.',styles['BodyText']))
     story.append(Paragraph('Crawl warnings',styles['Heading2']))
