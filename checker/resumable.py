@@ -5,7 +5,6 @@ import json
 import re
 import socket
 import time
-from .external_documents import allowed_host
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
@@ -16,6 +15,7 @@ from bs4 import BeautifulSoup
 from docx import Document
 from pypdf import PdfReader
 from .policy_review import review_policy
+from .external_documents import discover as discover_external, process as process_external
 
 UA='SchoolPolicyAudit/0.5 (public website compliance evidence)'
 TOPICS={'Contact details':['contact','telephone'],'Admissions':['admission'],'Behaviour policy':['behaviour policy'],'Complaints procedure':['complaint'],'Curriculum':['curriculum'],'Governance':['governor'],'SEND':['special educational needs','senco'],'Pupil premium':['pupil premium'],'PE and sport premium':['sport premium'],'Equality':['equality'],'Ofsted reports':['ofsted'],'School opening hours':['school hours'],'School uniform':['uniform'],'Charging and remissions':['charging'],'Financial information':['financial'],'Assessment results':['results'],'Safeguarding signposting':['safeguarding'],'Accessibility information':['accessibility']}
@@ -39,13 +39,13 @@ def kind(url,typ,raw):
 
 def initial(url,school_type):
     validate(url)
-    return {'version':2,'url':url,'school_type':school_type,'pending':[url],'seen':[],'documents':[],'warnings':[],'images':[],'link_titles':{},'attempts':{},'discovered':1,'complete':False}
+    return {'version':3,'url':url,'school_type':school_type,'pending':[url],'seen':[],'documents':[],'warnings':[],'images':[],'link_titles':{},'attempts':{},'external_links':[],'external_done':[],'external_remaining':0,'discovered':1,'complete':False}
 
 def load(path,url,school_type):
     p=Path(path)
     if not p.exists():return initial(url,school_type)
     state=json.loads(p.read_text(encoding='utf-8'))
-    if (state.get('version'),state.get('url'),state.get('school_type'))!=(2,url,school_type):raise ValueError('Old/incompatible checkpoint. Start fresh without resume_run_id.')
+    if (state.get('version'),state.get('url'),state.get('school_type'))!=(3,url,school_type):raise ValueError('Old/incompatible checkpoint. Start fresh without resume_run_id.')
     return state
 
 def save(state,path):
@@ -125,13 +125,14 @@ def process(state,batch=100,seconds=900,delay=.15):
                     state['images'].extend({'page':url,'src':urljoin(url,img.get('src','')),'alt':img.get('alt','')[:120]} for img in soup.select('img[src]')[:200])
                     for t in soup(['script','style']):t.decompose()
                     pages=[soup.get_text(' ',strip=True)[:400000]]
+                discover_external(state,links,origin)
                 enqueue(state,links,origin)
                 if filekind in ('HTML','PDF','DOCX'):
                     state['documents'].append({'url':url,'kind':filekind,'title':state['link_titles'].get(url,'').strip(), 'pages':pages,'text':' '.join(pages).lower()[:400000]})
                 state['seen'].append(url)
             except Exception as e:
                 state['warnings'].append(f'{url}: {type(e).__name__}: {str(e)[:140]}');state['seen'].append(url)
-        state['complete']=not state['pending']
+        state['complete']=not state['pending'] and not state.get('external_remaining',0)
         return count
 
 def build_audit(state):
@@ -152,14 +153,14 @@ def build_audit(state):
         review=review_policy(d)
         policies.append({'url':d['url'],'title':title or review['title'],'date_evidence':[{'context':x['excerpt'],'date_text':x['date_text'],'page':x['page'],'label':x['label'],'precision':x['precision']} for x in review['dates']], 'review':review})
     candidates=[x for x in state['images'] if re.search(r'(?i)\b(pupil|child|children|class|student)\b',x['alt']+' '+x['src'])]
-    return {'school_url':state['url'],'school_type':state['school_type'],'generated_utc':datetime.now(timezone.utc).isoformat(), 'pages_examined':sum(d['kind']=='HTML' for d in docs),'pdfs_examined':sum(d['kind']=='PDF' for d in docs),'docx_examined':sum(d['kind']=='DOCX' for d in docs),'findings':findings,'policy_documents':policies,'policy_reviews':[p['review'] for p in policies],'images_found':len(state['images']),'pupil_image_review_candidates':candidates[:100],'crawl_warnings':state['warnings'][:300], 'link_coverage':{'internal_links_discovered':state['discovered'],'urls_attempted':len(state['seen']),'remaining':len(state['pending']),'limit_reached':not state['complete']},'sources':SOURCES}
+    return {'school_url':state['url'],'school_type':state['school_type'],'generated_utc':datetime.now(timezone.utc).isoformat(), 'pages_examined':sum(d['kind']=='HTML' for d in docs),'pdfs_examined':sum(d['kind']=='PDF' for d in docs),'docx_examined':sum(d['kind']=='DOCX' for d in docs),'findings':findings,'policy_documents':policies,'policy_reviews':[p['review'] for p in policies],'external_documents':{'discovered':len(state.get('external_links',[])),'processed':len(state.get('external_done',[])),'remaining':state.get('external_remaining',0),'extracted':sum(bool(d.get('external')) for d in docs)},'images_found':len(state['images']),'pupil_image_review_candidates':candidates[:100],'crawl_warnings':state['warnings'][:300], 'link_coverage':{'internal_links_discovered':state['discovered'],'urls_attempted':len(state['seen']),'remaining':len(state['pending']),'external_remaining':state.get('external_remaining',0),'limit_reached':not state['complete']},'sources':SOURCES}
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--url',required=True);p.add_argument('--type',choices=['maintained','academy'],default='maintained');p.add_argument('--state',default='reports/checkpoint.json');p.add_argument('--out',default='reports');p.add_argument('--batch-size',type=int,default=100);p.add_argument('--max-seconds',type=int,default=900)
     a=p.parse_args()
     if not 1<=a.batch_size<=250 or not 10<=a.max_seconds<=1800:p.error('Invalid scan budget')
-    state=load(a.state,a.url,a.type);process(state,a.batch_size,a.max_seconds);save(state,a.state)
+    state=load(a.state,a.url,a.type);process(state,a.batch_size,a.max_seconds);process_external(state);state['complete']=not state['pending'] and not state.get('external_remaining',0);save(state,a.state)
     out=Path(a.out);out.mkdir(parents=True,exist_ok=True)
-    if state['complete']:(out/'audit.json').write_text(json.dumps(build_audit(state),indent=2),encoding='utf-8');print('COMPLETE')
-    else:print(f'INCOMPLETE: {len(state["pending"])} pending; checkpoint saved')
+    (out/'audit.json').write_text(json.dumps(build_audit(state),indent=2),encoding='utf-8')
+    print('COMPLETE' if state['complete'] else f'INCOMPLETE: {len(state["pending"])} internal, {state.get("external_remaining",0)} external pending')
 if __name__=='__main__':main()
