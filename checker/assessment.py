@@ -87,6 +87,12 @@ def render(data,path,branding=None):
     table=Table(rows,colWidths=[43*mm,37*mm,91*mm],repeatRows=1,hAlign='LEFT')
     table.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),brand_navy),('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,PALE]),('VALIGN',(0,0),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),7),('BOTTOMPADDING',(0,0),(-1,-1),7),('LEFTPADDING',(0,0),(-1,-1),7),('RIGHTPADDING',(0,0),(-1,-1),7)]))
     story.append(table)
+    external=data.get('external_documents',{})
+    story.append(p('Externally hosted policy documents','SectionX'))
+    story.append(p(f"Discovered: {external.get('discovered',0)}; attempted: {external.get('processed',0)}; extracted: {external.get('extracted',0)}; pending: {external.get('remaining',0)}. Inaccessible documents are listed in crawl warnings and are not treated as missing policies."))
+    external_policies=[x for x in policies if 'docs.google.com' in x.get('url','') or 'drive.google.com' in x.get('url','') or '.sharepoint.com' in x.get('url','') or 'onedrive.live.com' in x.get('url','') or '1drv.ms' in x.get('url','')]
+    for item in external_policies[:50]:
+        story.append(p(normal_title(item.get('title'))+' | '+item.get('url',''),'SmallX'))
     story.append(p('Policy review register','SectionX'))
     story.append(p('The register records dates taken from policy documents, their page references and the resulting follow-up. Repeated dates within the same document are shown once.','SmallX'))
     if not policies:story.append(p('No eligible policy documents were extracted. Check the document links and crawler warnings.'))
