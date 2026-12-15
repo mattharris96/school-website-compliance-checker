@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from urllib.parse import urlsplit
 from .google_workspace import fetch_google_document
+from .policy_evidence import infer_title, document_evidence
 
 
 def enhance_state(state, downloader=fetch_google_document):
@@ -18,7 +19,7 @@ def enhance_state(state, downloader=fetch_google_document):
             continue
         try:
             doc=downloader(url)
-            doc['title']=item.get('title','')
+            doc['title']=infer_title({**doc,'title':item.get('title','')})
             state['documents'].append(doc)
             extracted.add(url)
             successes+=1
@@ -26,6 +27,9 @@ def enhance_state(state, downloader=fetch_google_document):
             message=f'Google Workspace extraction unsuccessful: {url}: {type(exc).__name__}: {str(exc)[:160]}'
             if message not in state['warnings']:
                 state['warnings'].append(message)
+    for document in state['documents']:
+        if document.get('external'):
+            document['title'] = infer_title(document)
     return successes
 
 
@@ -42,6 +46,7 @@ def main():
     # DfE publication, and extended policy-content checks.
     from .resumable import build_audit
     result=build_audit(state)
+    result['external_policy_evidence']=[document_evidence(d) for d in state['documents'] if d.get('external')]
     result['google_workspace_documents_extracted']=sum(d.get('provider')=='google_workspace' for d in state['documents'])
     Path(args.audit).write_text(json.dumps(result,indent=2),encoding='utf-8')
     print('New Google Workspace documents extracted:',n)
