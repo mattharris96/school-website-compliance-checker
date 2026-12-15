@@ -7,7 +7,7 @@ from checker.resumable import enqueue, kind, load, save
 
 def make_state():
     return {
-        "version": 2,
+        "version": 3,
         "url": "https://school.org",
         "school_type": "maintained",
         "pending": ["https://school.org/a"],
@@ -56,7 +56,7 @@ def test_batch_queue_persists(tmp_path):
 
 def test_old_checkpoint_rejected(tmp_path):
     state = make_state()
-    state["version"] = 1
+    state["version"] = 2
     checkpoint = tmp_path / "checkpoint.json"
     save(state, checkpoint)
 
