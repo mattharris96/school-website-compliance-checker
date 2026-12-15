@@ -5,6 +5,7 @@ import json
 import re
 import socket
 import time
+from .external_documents import allowed_host
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
