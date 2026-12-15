@@ -107,6 +107,14 @@ jobs:
             --out reports/compliance-screening.json \
             --appendix reports/compliance-appendix.pdf \
             --merge-with reports/compliance-evidence-report.pdf
+      - name: Append detailed Google and Microsoft policy evidence
+        if: ${{ hashFiles('reports/checkpoint.json') != '' && hashFiles('reports/compliance-evidence-report.pdf') != '' }}
+        run: |
+          python -m checker.external_policy_report \
+            --checkpoint reports/checkpoint.json \
+            --report reports/compliance-evidence-report.pdf \
+            --json reports/external-policy-evidence.json \
+            --appendix reports/external-policy-appendix.pdf
       - name: Verify PDF and label interim reports
         if: ${{ hashFiles('reports/compliance-evidence-report.pdf') != '' }}
         run: |
@@ -153,6 +161,7 @@ jobs:
             reports/assessment.json
             reports/compliance-screening.json
             reports/extended-checks.json
+            reports/external-policy-evidence.json
             reports/branding.json
           if-no-files-found: warn
           retention-days: 14
