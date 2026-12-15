@@ -52,7 +52,18 @@ def export_candidates(url):
         m = re.match(r'^/file/d/([A-Za-z0-9_-]+)', p.path)
         ident = m.group(1) if m else parse_qs(p.query).get('id', [None])[0]
         if ident:
-            return [('AUTO', 'https://drive.google.com/uc?' + urlencode({'export': 'download', 'id': ident}))]
+            # Drive open?id= links can point to native Docs/Slides/Sheets,
+            # for which /uc downloads return 404. Try the public exports too.
+            return [
+                ('AUTO', 'https://drive.google.com/uc?' + urlencode({'export': 'download', 'id': ident})),
+                ('DOCX', f'https://docs.google.com/document/d/{ident}/export?format=docx'),
+                ('PDF', f'https://docs.google.com/document/d/{ident}/export?format=pdf'),
+                ('SLIDES_PDF', f'https://docs.google.com/presentation/d/{ident}/export/pdf'),
+                ('SHEETS_PDF', f'https://docs.google.com/spreadsheets/d/{ident}/export?format=pdf'),
+            ]
+    # Google Forms are interactive forms, not policy documents.
+    if host == 'docs.google.com' and p.path.startswith('/forms/'):
+        return []
     return [('AUTO', url)]
 
 
@@ -72,7 +83,12 @@ def extract_pdf(data):
 
 def extract_docx(data):
     doc = Document(BytesIO(data))
-    text = '\n'.join([p.text for p in doc.paragraphs] + [cell.text for table in doc.tables for row in table.rows for cell in row.cells])
+    parts = [p.text for p in doc.paragraphs]
+    for section in doc.sections:
+        parts.extend(p.text for p in section.header.paragraphs)
+        parts.extend(p.text for p in section.footer.paragraphs)
+    parts.extend(cell.text for table in doc.tables for row in table.rows for cell in row.cells)
+    text = '\n'.join(parts)
     return [text[:500000]]
 
 
@@ -134,6 +150,8 @@ def download_one(url, client, validator=check_url):
 
 def fetch_google_document(url, client=None, validator=check_url):
     validator(url)
+    if not export_candidates(url):
+        raise ValueError('Google Form is not an exportable policy document')
     own = client is None
     if own:
         client = httpx.Client(timeout=25, follow_redirects=False, trust_env=False,
