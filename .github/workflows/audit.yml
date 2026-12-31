@@ -47,7 +47,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
-          python -m pip install 'reportlab>=4,<5' pytest
+          python -m pip install 'reportlab>=4,<5' 'Pillow>=10' pytest
 
       - name: Run all automated tests
         run: python -m pytest -q
@@ -93,6 +93,11 @@ jobs:
       # must remain integrated into checker.resumable / external_documents.
       # The new human report reads the resulting audit.json; it does not
       # replace policy analysis or extended checks.
+      - name: Find school website logo
+        if: ${{ always() }}
+        run: |
+          python -m checker.school_logo --url "$SCHOOL_URL" --output reports/school-logo.png
+
       - name: Generate clear school website review
         if: ${{ always() }}
         shell: bash
@@ -100,7 +105,8 @@ jobs:
           if test -f reports/audit.json; then
             python -m checker.human_report \
               --input reports/audit.json \
-              --output reports/school-website-review.pdf
+              --output reports/school-website-review.pdf \
+              --logo reports/school-logo.png
           else
             echo 'No audit.json available; review PDF not generated.'
           fi
