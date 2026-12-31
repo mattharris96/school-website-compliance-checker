@@ -77,6 +77,12 @@ def describe_outstanding(finding, raw_missing):
     """Explain exactly what is unverified, without asserting it is absent."""
     topic = finding.get('area', '')
     supported = policy_supported(finding)
+    if topic == 'Governance':
+        gov = finding.get('governance_evidence') or {}
+        if gov.get('members') and gov.get('structure'):
+            supported.add('governing body structure and membership')
+        if gov.get('members') and all(len(row) >= 5 and row[3] and row[4] for row in gov['members'] if row[1].lower() not in ('headteacher',)):
+            supported.add('appointment and term-of-office details')
     if topic == 'Contact details':
         return [CONTACT_LABELS.get(x, x.replace('_', ' ')) for x in raw_missing
                 if CONTACT_LABELS.get(x, x.replace('_', ' ')) not in supported]
@@ -117,6 +123,10 @@ def review_finding(finding):
             return 'information_available', [], 'The published contact details were identified on the dedicated page.'
         return 'further_review', missing or ['dedicated contact page'], 'Some contact details could not be verified.'
     supported = policy_supported(finding)
+    if topic == 'Governance':
+        gov = finding.get('governance_evidence') or {}
+        if gov.get('members') and gov.get('structure'):
+            supported.add('governing body structure and membership')
     prompts = REVIEW_PROMPTS.get(topic, [])
     # A complete set of document-backed observations can be described as
     # information available, not as an Ofsted or statutory compliance verdict.
