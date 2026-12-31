@@ -273,7 +273,8 @@ def normalized_findings(data):
         detail = MISSING if state == 'Not found' else details_for(item, data)
         review = item.get('publication_review') or {}
         row = {'name':name,'state':state,'phrase':phrase,'links':links,'details':detail,
-               'outstanding':review.get('outstanding_checks') or []}
+               'outstanding':review.get('outstanding_checks') or [],
+               'policy_matches':item.get('policy_content_matches') or []}
         if name not in found or ranked[state] > ranked[found[name]['state']]:
             found[name] = row
         elif name in found:
@@ -400,6 +401,23 @@ def generate(data, output, logo=None):
                 blocks.append(Paragraph(MISSING, styles['BodyCustom']))
             elif item.get('details') and item['details'] != MISSING:
                 blocks.append(Paragraph(safe_para(item['details']), styles['BodyCustom']))
+            if item.get('policy_matches'):
+                blocks.append(Paragraph('<b>Information found in published policies:</b>', styles['BodyCustom']))
+                seen_policy_items = set()
+                for match in item['policy_matches'][:8]:
+                    key = (match.get('requirement'), match.get('url'))
+                    if key in seen_policy_items:
+                        continue
+                    seen_policy_items.add(key)
+                    page = f", page {match['page']}" if match.get('page') else ''
+                    text = f"{match.get('requirement', 'Relevant information').capitalize()} is addressed in {match.get('policy', 'a policy document')}{page}."
+                    blocks.append(Paragraph(safe_para(text), styles['BodyCustom']))
+                    excerpt = clean(match.get('excerpt', ''), 320)
+                    if excerpt:
+                        blocks.append(Paragraph('Evidence: ' + safe_para(excerpt), styles['Small']))
+                    link = link_paragraph(match.get('url'), styles)
+                    if link:
+                        blocks.append(link)
             if item['state'] == 'Needs clarification' and item.get('outstanding'):
                 remaining = '; '.join(clean(x, 150) for x in item['outstanding'][:6])
                 blocks.append(Paragraph('<b>Not yet verified:</b> ' + safe_para(remaining) + '.', styles['BodyCustom']))
