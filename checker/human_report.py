@@ -90,30 +90,142 @@ def evidence_for(item):
     return out[:2]
 
 
-def details_for(item):
-    """Extract concise, traceable detail from evidence excerpts, never invent facts.
+def polish_evidence(text):
+    """Conservative UK-English proofreading of ingested evidence.
 
-    The crawler currently stores keyword-centred snippets. A detailed contact
-    address/name may be absent even when a page was found; say so plainly.
+    Does not invent facts, rewrite policy meaning, or modify source URLs.
+    Truncated crawler snippets remain excerpts, not full sentences.
     """
-    details = []
-    for evidence in item.get('evidence', []) or []:
-        if not isinstance(evidence, dict):
-            continue
-        snippet = clean(evidence.get('snippet') or evidence.get('excerpt') or '', 420)
-        if not snippet or snippet.lower() in {'none', 'n/a'}:
-            continue
-        # Evidence snippets may be partial sentences. Present as an excerpt,
-        # not as an independently verified statement about the school.
-        if snippet.lower() not in {d.lower() for d in details}:
-            details.append(snippet)
-        if len(details) == 2:
-            break
-    if details:
-        return 'The website includes the following relevant information: ' + ' … '.join(details)
-    if item.get('summary') or item.get('description'):
-        return clean(item.get('summary') or item.get('description'), 600)
-    return 'The information was identified, but its specific details could not be confirmed from the evidence available for this review.'
+    text = str(text or '')
+    text = text.replace('\uf06e', ' • ').replace('\uf0b7', ' • ').replace('\ufffd', ' ')
+    text = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', ' ', text)
+    text = re.sub(r'\s+', ' ', text).strip()
+    corrections = {
+        r'\bpupl\b': 'pupil',
+        r'\bappointents\b': 'appointments',
+        r'\bthier\b': 'their',
+        r'\bbehavour\b': 'behaviour',
+        r'\brecieve\b': 'receive',
+        r'\bseperate\b': 'separate',
+        r'\bgrammer\b': 'grammar',
+        r'\bdefinately\b': 'definitely',
+    }
+    for pattern, replacement in corrections.items():
+        text = re.sub(pattern, replacement, text, flags=re.I)
+    text = re.sub(r'\s+([,.;:!?])', r'\1', text)
+    text = re.sub(r'([,;:])(?=[A-Za-z])', r'\1 ', text)
+    return text
+
+
+def policy_for_topic(name, data):
+    """Match actual discovered policy titles to publication topics."""
+    needles = {
+        'Admissions': ('admissions policy', 'nursery admissions'),
+        'School uniform': ('uniform policy',),
+        'Complaints procedure': ('parent guide to school complaints',),
+        'Safeguarding signposting': ('safeguarding and child protection policy',),
+        'Behaviour policy': ('behaviour and anti-bullying policy',),
+        'SEND': ('send policy and information report',),
+        'Equality': ('equality policy statement',),
+        'Accessibility information': ('accessibility policy and plan',),
+        'Charging and remissions': ('charging and remissions policy',),
+    }.get(name, ())
+    matches = []
+    for policy in data.get('policy_documents', []) or []:
+        title = clean(policy.get('title',''), 180)
+        if any(term in title.lower() for term in needles):
+            if not any(re.sub(r'(?i)(?:\.pdf)?\s+PDF File$', '', clean(m.get('title',''),180)).strip().casefold() == re.sub(r'(?i)(?:\.pdf)?\s+PDF File$', '', title).strip().casefold() for m in matches):
+                matches.append(policy)
+    return matches
+
+
+def dates_phrase(policy):
+    dates = policy.get('date_evidence') or (policy.get('review') or {}).get('dates') or []
+    labels = {'approved':'approved', 'updated':'last updated', 'written':'written', 'next_review':'next due for review'}
+    unique = []
+    for d in dates:
+        label = labels.get(d.get('label',''))
+        date = clean(d.get('date_text',''), 45)
+        if label and date and (label,date) not in unique:
+            unique.append((label,date))
+    return '; '.join(f'{label} {date}' for label,date in unique[:4])
+
+
+def details_for(item, data=None):
+    """Create meaningful factual prose from actual evidence and policy metadata.
+
+    Raw snippets are never quoted as full sentences. No generic statements
+    about a specific school's provision are invented from keyword matches.
+    """
+    data = data or {}
+    name = canonical(item.get('area') or item.get('name') or '')
+    summary = polish_evidence(clean(item.get('verified_summary') or item.get('content_summary') or '', 700))
+    if summary and not re.search(r'(?i)skip to content|useful links|cookie settings|\ufffd',summary):
+        return summary
+    sentences = []
+    policies = policy_for_topic(name, data)
+    if policies:
+        titles = []
+        for policy in policies[:2]:
+            title = re.sub(r'(?i)(?:\.pdf)?\s+PDF File$', '', clean(policy.get('title',''), 160)).strip()
+            titles.append(title)
+        sentences.append('The published documents include ' + ' and '.join(titles) + '.')
+        for policy in policies[:2]:
+            dates = dates_phrase(policy)
+            if dates:
+                sentences.append('The document records the following dates: ' + dates + '.')
+    # Narrow structured observations in the audit are preferable to
+    # navigation menus, inspection commentary or unrelated legal guidance.
+    if name == 'PE and sport premium':
+        relevant = [e for e in item.get('evidence',[]) if 'physical-education-and-sports-funding' in str(e.get('url',''))]
+        if relevant:
+            sentences.append('A dedicated PE and sport premium page was found.')
+        years = set()
+        for e in item.get('evidence',[]):
+            text = str(e.get('snippet',''))
+            if re.search(r'(?i)primary pe and sport premium|grant expenditure',text):
+                years.update(re.sub(r'\s+', ' ', y) for y in re.findall(r'20\d{2}\s*(?:to|[-–])\s*20\d{2}',text))
+        if years:
+            sentences.append('The reporting material refers to the ' + ', '.join(sorted(years)) + ' academic year.')
+    elif name == 'Ofsted reports':
+        if any('/ofsted-report' in str(e.get('url','')) for e in item.get('evidence',[])):
+            sentences.append('The school has an Ofsted report page and links to inspection documents.')
+    elif name == 'Accessibility information':
+        if any('accessibility statement' in str(e.get('snippet','')).lower() for e in item.get('evidence',[])):
+            sentences.append('The website footer links to an accessibility statement.')
+    elif name == 'Governance':
+        if any('governor information' in str(e.get('snippet','')).lower() for e in item.get('evidence',[])):
+            sentences.append('Governor information is listed in the school website navigation.')
+    elif name == 'Curriculum':
+        if any('curriculum planning' in str(e.get('snippet','')).lower() for e in item.get('evidence',[])):
+            sentences.append('The website navigation includes curriculum and curriculum-planning pages.')
+    elif name == 'Contact details':
+        if any('contact details' in str(e.get('snippet','')).lower() for e in item.get('evidence',[])):
+            sentences.append('A contact details page is listed on the school website.')
+    elif name == 'Pupil premium':
+        if any('pupil premium' in str(e.get('snippet','')).lower() for e in item.get('evidence',[])):
+            sentences.append('Pupil premium information is linked from the school website.')
+    elif name == 'Financial information':
+        if any('financial information' in str(e.get('snippet','')).lower() for e in item.get('evidence',[])):
+            sentences.append('The website navigation includes a financial information section.')
+    elif name == 'School opening hours':
+        # The supplied audit has only incidental references to school hours.
+        pass
+    if not sentences:
+        return 'Information could not be found or is not obviously stated.'
+    if name == 'School uniform':
+        sentences.append('The extracts do not establish which items are compulsory or where they can be purchased.')
+    elif name == 'Contact details':
+        sentences.append('The current postal address, telephone number and named contacts were not established by these extracts.')
+    elif name == 'Curriculum':
+        sentences.append('Subject-by-subject content and reading or phonics schemes were not established by these extracts.')
+    elif name == 'Pupil premium':
+        sentences.append('The allocation, planned spending and impact could not be confirmed from these extracts.')
+    elif name == 'PE and sport premium':
+        sentences.append('The funding allocation and expenditure totals were not established by these extracts.')
+    elif name == 'Governance':
+        sentences.append('Current membership, interests and attendance records require further checking.')
+    return ' '.join(sentences)
 
 def normalized_findings(data):
     # Preserve one finding per publication topic, favouring a located result
@@ -127,7 +239,17 @@ def normalized_findings(data):
         if not name:
             continue
         state, phrase = status(item)
-        row = {'name':name,'state':state,'phrase':phrase,'links':evidence_for(item),'details':(MISSING if state == 'Not found' else details_for(item))}
+        links = evidence_for(item)
+        if name in ('Contact details', 'School opening hours'):
+            links = [u for u in links if any(term in urlsplit(u).path.lower() for term in ('contact', 'school-day', 'opening-hours', 'school-hours'))]
+        dedicated = [e.get('url') for e in item.get('evidence', []) if isinstance(e,dict) and e.get('source') == 'dedicated_page' and valid_link(e.get('url'))]
+        if dedicated:
+            links = list(dict.fromkeys(dedicated + links))[:2]
+        # A keyword match is a lead for review, not confirmation of completeness.
+        if str(item.get('status','')).lower() == 'potential_evidence':
+            state, phrase = 'Needs clarification', UNCLEAR
+        detail = MISSING if state == 'Not found' else details_for(item, data)
+        row = {'name':name,'state':state,'phrase':phrase,'links':links,'details':detail}
         if name not in found or ranked[state] > ranked[found[name]['state']]:
             found[name] = row
         elif name in found:
@@ -143,15 +265,16 @@ def policy_rows(data):
             continue
         url = p.get('url', '')
         title = clean(p.get('title') or p.get('review', {}).get('title') or 'Policy document', 140)
-        key = url or title.lower()
+        title = re.sub(r'(?i)(?:\.pdf)?\s+PDF File$', '', title).strip()
+        key = re.sub(r'(?i)\.pdf$', '', title).casefold().strip()
         if key in rows:
             continue
         review = p.get('review') or {}
-        dates = p.get('date_evidence') or review.get('dates') or []
+        dates = review.get('dates') or p.get('date_evidence') or []
         date_labels = []
         for d in dates:
             if isinstance(d, dict):
-                label = clean(d.get('label') or 'Date', 40)
+                label = clean(d.get('label') or 'Date', 40).replace('_',' ').capitalize()
                 date = clean(d.get('date_text') or '', 60)
                 if date:
                     date_labels.append(f'{label}: {date}')
@@ -160,7 +283,7 @@ def policy_rows(data):
         if not summary:
             summary = 'The document was identified. A detailed summary of its provisions was not available in the assessment data.'
         rows[key] = {'title':title,'url':url if valid_link(url) else '',
-                     'dates':list(dict.fromkeys(date_labels))[:3], 'summary':summary}
+                     'dates':list(dict.fromkeys(date_labels))[:4], 'summary':summary}
     return list(rows.values())
 
 
@@ -206,8 +329,8 @@ def generate(data, output, logo=None):
     styles.add(ParagraphStyle(name='CoverTitle', parent=styles['Title'], fontSize=23, leading=29, textColor=NAVY, spaceAfter=12))
     styles.add(ParagraphStyle(name='SectionCustom', parent=styles['Heading2'], fontSize=14, leading=18, textColor=NAVY, spaceBefore=16, spaceAfter=9))
     styles.add(ParagraphStyle(name='ItemCustom', parent=styles['Heading3'], fontSize=10.5, leading=14, textColor=NAVY, spaceBefore=9, spaceAfter=4))
-    styles.add(ParagraphStyle(name='BodyCustom', parent=styles['BodyText'], fontSize=9.5, leading=14, spaceAfter=5))
-    styles.add(ParagraphStyle(name='Small', parent=styles['BodyText'], fontSize=8, leading=11, textColor=GREY, spaceAfter=3, wordWrap='CJK'))
+    styles.add(ParagraphStyle(name='BodyCustom', parent=styles['BodyText'], fontSize=9.5, leading=15, spaceAfter=7))
+    styles.add(ParagraphStyle(name='Small', parent=styles['BodyText'], fontSize=8, leading=12, textColor=GREY, spaceAfter=4, wordWrap='CJK'))
     styles.add(ParagraphStyle(name='CenteredCustom', parent=styles['BodyText'], alignment=TA_CENTER, fontSize=10, leading=15, textColor=GREY))
     doc = SimpleDocTemplate(str(output), pagesize=(210*mm,297*mm), leftMargin=20*mm, rightMargin=20*mm, topMargin=22*mm, bottomMargin=20*mm,
                             title='School website publication review')
@@ -247,7 +370,7 @@ def generate(data, output, logo=None):
         for item in items:
             colour = {'Located':TEAL,'Needs clarification':AMBER,'Not found':RED}[item['state']]
             blocks = [Paragraph(safe_para(item['name']),styles['ItemCustom']),
-                      Paragraph(f'<font color="{colour.hexval()}"><b>{escape(item["state"])}</b></font>  {safe_para(item["phrase"])}',styles['BodyCustom'])]
+                      Paragraph(f'<font color="{colour.hexval()}"><b>{escape(item["state"])}</b></font>',styles['BodyCustom'])]
             blocks.append(Paragraph(safe_para(item.get('details') or MISSING), styles['BodyCustom']))
             if item['links']:
                 blocks.append(Paragraph('Where this was found:',styles['Small']))
