@@ -254,6 +254,13 @@ def normalized_findings(data):
         if not name:
             continue
         state, phrase = status(item)
+        display = item.get('display_status')
+        if display == 'Information available':
+            state, phrase = 'Located', FOUND
+        elif display == 'Further review':
+            state, phrase = 'Needs clarification', UNCLEAR
+        elif display == 'Not found':
+            state, phrase = 'Not found', MISSING
         links = evidence_for(item)
         if name in ('Contact details', 'School opening hours'):
             links = [u for u in links if any(term in urlsplit(u).path.lower() for term in ('contact', 'school-day', 'opening-hours', 'school-hours'))]
@@ -261,7 +268,7 @@ def normalized_findings(data):
         if dedicated:
             links = list(dict.fromkeys(dedicated + links))[:2]
         # A keyword match is a lead for review, not confirmation of completeness.
-        if str(item.get('status','')).lower() == 'potential_evidence':
+        if not display and str(item.get('status','')).lower() == 'potential_evidence':
             state, phrase = 'Needs clarification', UNCLEAR
         detail = MISSING if state == 'Not found' else details_for(item, data)
         row = {'name':name,'state':state,'phrase':phrase,'links':links,'details':detail}
@@ -296,7 +303,7 @@ def policy_rows(data):
         # Use short verified excerpts, not invented summaries of policy contents.
         summary = clean(review.get('summary') or review.get('content_summary') or '', 450)
         if not summary:
-            summary = 'The document was identified. A detailed summary of its provisions was not available in the assessment data.'
+            summary = 'The policy is published, but the available evidence does not establish its detailed provisions.'
         rows[key] = {'title':title,'url':url if valid_link(url) else '',
                      'dates':list(dict.fromkeys(date_labels))[:4], 'summary':summary}
     return list(rows.values())
@@ -370,7 +377,7 @@ def generate(data, output, logo=None):
     story.append(Paragraph('At a glance',styles['SectionCustom']))
     summary = [
         [Paragraph('<b>Information located</b>',styles['BodyCustom']),str(counts['Located'])],
-        [Paragraph('<b>Needs clarification</b>',styles['BodyCustom']),str(counts['Needs clarification'])],
+        [Paragraph('<b>Further review</b>',styles['BodyCustom']),str(counts['Needs clarification'])],
         [Paragraph('<b>Not clearly found</b>',styles['BodyCustom']),str(counts['Not found'])],
     ]
     table = Table(summary,colWidths=[115*mm,35*mm],hAlign='LEFT')
@@ -384,9 +391,13 @@ def generate(data, output, logo=None):
         story.append(Paragraph(safe_para(heading),styles['SectionCustom']))
         for item in items:
             colour = {'Located':TEAL,'Needs clarification':AMBER,'Not found':RED}[item['state']]
+            label = {'Located':'Information available','Needs clarification':'Further review','Not found':'Not found'}[item['state']]
             blocks = [Paragraph(safe_para(item['name']),styles['ItemCustom']),
-                      Paragraph(f'<font color="{colour.hexval()}"><b>{escape(item["state"])}</b></font>',styles['BodyCustom'])]
-            blocks.append(Paragraph(safe_para(item.get('details') or MISSING), styles['BodyCustom']))
+                      Paragraph(f'<font color="{colour.hexval()}"><b>{escape(label)}</b></font>',styles['BodyCustom'])]
+            if item['state'] == 'Not found':
+                blocks.append(Paragraph(MISSING, styles['BodyCustom']))
+            elif item.get('details') and item['details'] != MISSING:
+                blocks.append(Paragraph(safe_para(item['details']), styles['BodyCustom']))
             if item['links']:
                 blocks.append(Paragraph('Where this was found:',styles['Small']))
                 blocks.extend(filter(None,(link_paragraph(url,styles) for url in item['links'])))
