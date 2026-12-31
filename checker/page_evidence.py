@@ -150,8 +150,53 @@ def hours_summary(soup):
         return ''
     return 'The school-day page states times including ' + ' and '.join(times[:2]) + (', and ' + weekly.group(0) if weekly else '') + '. These times should be checked against the compulsory school day.'
 
+def substantive_blocks(soup, area, dedicated=False):
+    """Extract topic-relevant complete statements, excluding site chrome.
+
+    These are supporting observations, not legal compliance decisions.
+    """
+    clone = BeautifulSoup(str(soup), 'html.parser')
+    for tag in clone.select('script,style,nav,header,footer,aside,form,[role="navigation"],.breadcrumb,.breadcrumbs,.cookie-banner'):
+        tag.decompose()
+    root = clone.select_one('main,[role="main"],article,#content,.main-content') or clone.body or clone
+    terms = TOPIC_TERMS.get(area, ())
+    selected = []
+    for tag in root.select('p,li,td,th,h2,h3,h4'):
+        # Only leaf-ish content: nested list/table wrappers duplicate text.
+        if tag.find(['p','li','td','th','h2','h3','h4']):
+            continue
+        text = re.sub(r'\s+', ' ', tag.get_text(' ', strip=True)).strip()
+        if not 55 <= len(text) <= 700:
+            continue
+        low = text.casefold()
+        if not dedicated and not any(term in low for term in terms):
+            continue
+        if any(noise in low for noise in ('skip to content','cookie settings','all rights reserved','view sitemap','pdf file')):
+            continue
+        if text[-1] not in '.!?':
+            continue
+        if text not in selected:
+            selected.append(text)
+        if len(selected) == 3:
+            break
+    return selected
+
+
+def topic_summary(soup, area, dedicated=False):
+    blocks = substantive_blocks(soup, area, dedicated=dedicated)
+    if not blocks:
+        return ''
+    # Preserve original meaning: no arbitrary grammatical paraphrasing of
+    # partial extracts. The prose identifies the source and quotes complete
+    # relevant statements only.
+    return 'The school publishes the following information: ' + ' '.join(blocks)[:1200]
+
 def enrich(data, fetch=fetch_html, client=None):
-    """Return enriched copy. Never downgrade or erase original evidence."""
+    """Apply the same dedicated-page review to every publication topic.
+
+    Preserve existing findings and all PDF/DOCX/Google policy review evidence.
+    Never certify a statutory requirement from a topic keyword alone.
+    """
     result = json.loads(json.dumps(data))
     base = result.get('school_url', '').rstrip('/')
     host = urlsplit(base).hostname
@@ -159,38 +204,62 @@ def enrich(data, fetch=fetch_html, client=None):
         raise ValueError('A public HTTPS school URL is required')
     owned = client is None
     if owned:
-        client = httpx.Client(timeout=12, follow_redirects=False, trust_env=False, headers={'User-Agent': UA})
+        client = httpx.Client(timeout=12, follow_redirects=False, trust_env=False,
+                              headers={'User-Agent': UA})
     try:
         home = fetch(client, base, host)
         if home is None:
             return result
         discovered = candidate_links(home, base, host)
+        cache = {base: home}
         for finding in result.get('findings', []):
             area = finding.get('area', '')
-            urls = discovered.get(area, [])[:5]
-            for url in urls:
-                page = fetch(client, url, host)
+            if area not in TOPIC_TERMS:
+                continue
+            # Include HTML evidence links already found by the main crawler.
+            # Prefer links with a topic-specific path to generic home pages.
+            urls = list(discovered.get(area, []))
+            for e in finding.get('evidence', []):
+                if not isinstance(e, dict) or e.get('type') != 'HTML':
+                    continue
+                u = e.get('url', '')
+                if same_site(u, host) and u != base and u not in urls:
+                    path = urlsplit(u).path.lower().replace('-', ' ')
+                    if any(term in path for term in TOPIC_TERMS[area]):
+                        urls.append(u)
+            for url in urls[:5]:
+                if url not in cache:
+                    cache[url] = fetch(client, url, host)
+                page = cache[url]
                 if page is None:
                     continue
-                summary = ''
                 facts = None
                 if area == 'Contact details':
                     facts = contact_facts(page)
                     summary = contact_summary(facts)
-                    # Contact details require more than a navigation keyword.
-                    if not (facts['address'] and facts['telephone'] and facts['emails']):
-                        continue
+                    sufficient = bool(facts['address'] and facts['telephone'] and facts['emails'])
                 elif area == 'School opening hours':
                     summary = hours_summary(page)
-                # Other topics retain discovered page links; don't invent summaries.
-                if not summary and area in ('Contact details', 'School opening hours'):
+                    sufficient = False  # Start/end times alone do not prove weekly hours.
+                else:
+                    # The link text/path has already established topic context.
+                    # Read substantive paragraphs even if they do not repeat
+                    # the topic keyword in every sentence.
+                    summary = topic_summary(page, area, dedicated=True)
+                    sufficient = False  # A relevant paragraph is not full statutory compliance.
+                if not summary:
                     continue
-                finding.setdefault('evidence', []).insert(0, {'url':url,'type':'HTML','source':'dedicated_page'})
-                if summary:
-                    finding['verified_summary'] = summary
+                evidence = finding.setdefault('evidence', [])
+                if not any(e.get('url') == url and e.get('source') == 'dedicated_page' for e in evidence if isinstance(e, dict)):
+                    evidence.insert(0, {'url': url, 'type': 'HTML', 'source': 'dedicated_page'})
+                finding['verified_summary'] = summary
+                finding['evidence_review_status'] = 'substantive_content_found'
+                if sufficient:
                     finding['status'] = 'found'
-                    if facts:
-                        finding['structured_facts'] = facts
+                elif finding.get('status') == 'not_located':
+                    finding['status'] = 'needs_clarification'
+                if facts:
+                    finding['structured_facts'] = facts
                 break
     finally:
         if owned:
