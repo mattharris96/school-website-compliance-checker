@@ -41,6 +41,55 @@ def contact_evidence(finding):
     return not missing, missing
 
 
+# Areas to verify are based on DfE website-publication guidance. These are
+# review prompts, not claims that every item applies to every school/phase.
+REVIEW_PROMPTS = {
+    'Contact details': ['school postal address', 'telephone number', 'school email address', 'named public-enquiries contact', 'SENCO name and contact details'],
+    'School opening hours': ['compulsory start time', 'compulsory finish time', 'total hours in a typical school week'],
+    'Admissions': ['application process', 'admission arrangements and published admission number where applicable', 'oversubscription criteria', 'appeals arrangements where applicable'],
+    'School uniform': ['required and optional items', 'seasonal uniform arrangements', 'branded versus generic items', 'retailers and second-hand options'],
+    'Governance': ['governing body structure and membership', 'appointment and term-of-office details', 'business and pecuniary interests', 'meeting attendance records'],
+    'Ofsted reports': ['latest inspection report or direct Ofsted report link'],
+    'Complaints procedure': ['published complaints procedure', 'complaint stages and escalation routes', 'response timescales where stated'],
+    'Financial information': ['required financial disclosures', 'financial benchmarking link where applicable', 'relevant pay disclosures where applicable'],
+    'Curriculum': ['curriculum content for each subject and year', 'phonics and reading schemes', 'how parents can obtain further curriculum information'],
+    'Assessment results': ['applicable published performance measures', 'most recent assessment results', 'performance tables link where applicable'],
+    'Remote education': ['remote education information or arrangements where applicable'],
+    'Safeguarding signposting': ['safeguarding policy', 'designated safeguarding contacts', 'how to report a concern'],
+    'Behaviour policy': ['published behaviour policy', 'anti-bullying arrangements where applicable'],
+    'SEND': ['SEN information report', 'SENCO contact details', 'accessibility and admission arrangements for pupils with SEND'],
+    'Equality': ['equality information', 'published equality objectives'],
+    'Accessibility information': ['accessibility plan', 'accessibility arrangements and published statement where applicable'],
+    'Pupil premium': ['current pupil premium strategy', 'funding allocation and planned spending', 'impact of previous spending', 'next strategy review date'],
+    'PE and sport premium': ['current allocation', 'planned and previous expenditure', 'impact on participation and attainment', 'sustainability of improvements'],
+    'Charging and remissions': ['charging policy', 'remissions and exemptions arrangements'],
+}
+CONTACT_LABELS = {
+    'address': 'school postal address',
+    'telephone': 'telephone number',
+    'emails': 'school email address',
+    'senco': 'SENCO name and contact details',
+    'office_note': 'named public-enquiries contact',
+    'dedicated contact page': 'dedicated contact page',
+}
+
+def describe_outstanding(finding, raw_missing):
+    """Explain exactly what is unverified, without asserting it is absent."""
+    topic = finding.get('area', '')
+    if topic == 'Contact details':
+        return [CONTACT_LABELS.get(x, x.replace('_', ' ')) for x in raw_missing]
+    checks = {c.get('id'): c for c in finding.get('requirement_checks', [])
+              if isinstance(c, dict)}
+    expected = finding.get('required_check_ids') or []
+    if expected:
+        missing = []
+        for identifier in expected:
+            c = checks.get(identifier)
+            if not c or c.get('met') is not True or not credible_url(c.get('evidence_url')):
+                missing.append((c or {}).get('description') or identifier.replace('_', ' '))
+        return list(dict.fromkeys(missing))
+    return REVIEW_PROMPTS.get(topic, ['the detailed publication requirements for this topic'])
+
 def review_finding(finding):
     """Return outcome without changing underlying crawl evidence."""
     topic = finding.get('area', '')
@@ -79,8 +128,10 @@ def adjudicate(data):
         if not isinstance(finding, dict):
             continue
         outcome, missing, rationale = review_finding(finding)
+        outstanding = describe_outstanding(finding, missing) if outcome != 'information_available' else []
         finding['publication_review'] = {
-            'outcome': outcome, 'outstanding_checks': missing, 'rationale': rationale,
+            'outcome': outcome, 'outstanding_checks': outstanding, 'rationale': rationale,
+            'absence_confirmed': False,
         }
         # Reporting status only; never overwrite the crawler's raw status.
         finding['display_status'] = {
