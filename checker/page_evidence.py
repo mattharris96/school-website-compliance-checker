@@ -275,7 +275,7 @@ def enrich(data, fetch=fetch_html, client=None):
                     path = urlsplit(u).path.lower().replace('-', ' ')
                     if any(term in path for term in TOPIC_TERMS[area]):
                         urls.append(u)
-            for url in urls[:25]:
+            for url in (sorted(urls, key=lambda u: ('governing' not in u.lower(), 'governor' not in u.lower())) if area == 'Governance' else urls)[:100]:
                 if url not in cache:
                     cache[url] = fetch(client, url, host)
                 page = cache[url]
@@ -298,6 +298,8 @@ def enrich(data, fetch=fetch_html, client=None):
                 if area == 'Governance':
                     governance = governance_facts(page)
                     if governance['members'] or governance['structure']:
+                        if finding.get('governance_evidence', {}).get('members') and not governance['members']:
+                            continue
                         finding['governance_evidence'] = {
                             'structure': governance['structure'],
                             'members': governance['members'], 'url': url,
@@ -310,7 +312,8 @@ def enrich(data, fetch=fetch_html, client=None):
                 evidence = finding.setdefault('evidence', [])
                 if not any(e.get('url') == url and e.get('source') == 'dedicated_page' for e in evidence if isinstance(e, dict)):
                     evidence.insert(0, {'url': url, 'type': 'HTML', 'source': 'dedicated_page'})
-                finding['verified_summary'] = summary
+                if len(summary) > len(finding.get('verified_summary', '')):
+                    finding['verified_summary'] = summary
                 finding['evidence_review_status'] = 'substantive_content_found'
                 if sufficient:
                     finding['status'] = 'found'
@@ -318,7 +321,6 @@ def enrich(data, fetch=fetch_html, client=None):
                     finding['status'] = 'needs_clarification'
                 if facts:
                     finding['structured_facts'] = facts
-                break
     finally:
         if owned:
             client.close()
