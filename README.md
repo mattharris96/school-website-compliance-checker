@@ -1,132 +1,50 @@
-# School Website Compliance & Safeguarding Evidence Checker
+# School Website Compliance Checker
 
-**GitHub Actions-powered website and document review for schools in England.**
+**A clearer picture of the information published on a school website.**
 
-This project helps school leaders, governors, trust teams and website administrators find published information, locate policy documents, identify date evidence and review potential safeguarding risks associated with publicly displayed pupil photographs. It produces a downloadable PDF evidence report and structured JSON data.
+This project reviews a school's public website and linked documents to help identify information that is available, information that may need updating, and details that could not be confirmed.
 
-> **Status: prototype / evidence-discovery tool.** This is **not** an Ofsted inspection, legal compliance certification, full accessibility audit or confirmation that every policy is current. Every finding needs appropriate human review. It is not affiliated with, approved by or endorsed by Ofsted or the Department for Education (DfE).
+It is designed to support school leaders, governors and staff responsible for keeping school websites accurate and up to date.
 
-## What it does
+## What does it check?
 
-| Area | Current behaviour | Important limitation |
-| --- | --- | --- |
-| Website discovery | Follows discovered links on the same hostname, subject to crawl limits and robots.txt | Does not guarantee complete coverage; trust-hosted documents and JS-generated links may be missed |
-| HTML content | Extracts readable text from accessible HTML pages | Does not render JavaScript-driven pages |
-| PDF attachments | Extracts text from linked, text-based PDFs | No OCR for scanned/image-only PDFs; links inside PDFs are not followed |
-| Word attachments | Extracts paragraph text from linked DOCX files | Does not inspect every embedded object, table or link |
-| Publication topics | Looks for text evidence across 18 topics such as SEND, admissions, governance, curriculum, equality and pupil premium | Keyword presence is **not** proof of compliance or completeness |
-| Policy inventory | Identifies policy-like documents using titles, URLs and text | Not an authoritative list of all policies a particular school must publish |
-| Policy dates | Extracts labelled dates such as approved, reviewed, updated and next review | Dates are evidence excerpts; no automatic expiry determination or verified review-cycle logic |
-| Images | Inventories HTML image references and flags pupil-related filenames or alt text | **Does not visually recognise children**, assess consent or determine whether publication is lawful |
-| UX/accessibility | Includes a report section describing outstanding checks | No automated WCAG, keyboard, mobile, Lighthouse or broken-link assessment yet |
-| Reports | Generates PDF and JSON files, uploaded as a GitHub Actions artifact | Reports describe potential evidence and items requiring review |
+The checker looks at key school website publication areas, including:
 
-## How it works
+- Contact details, school hours and admissions
+- Governance and financial information
+- Curriculum, performance and funding information
+- Safeguarding, behaviour, SEND and equality information
+- Published policies and their review dates
 
-1. A user starts the workflow from **GitHub → Actions** and enters a public school website URL and school type.
-2. A GitHub-hosted Ubuntu runner checks out the repository, selects Python 3.15, installs dependencies and runs the automated tests.
-3. The audit checks the target URL, reads robots.txt and explores accessible same-host pages within configured limits.
-4. It extracts HTML text and the text of linked PDFs and DOCX attachments.
-5. It searches for publication-topic indicators, identifies policy-like documents and records explicit date excerpts.
-6. It inventories image elements and flags filenames or descriptions that may warrant a pupil-image safeguarding review.
-7. It generates a PDF report and JSON evidence file. GitHub makes these available as a downloadable artifact for 14 days.
+It follows links into the website and examines accessible documents, including supported PDF, Word and publicly available online documents. Where possible, it explains **what the school has published and where it was found**, rather than simply reporting that a page exists.
 
-The runner does **not** require FastAPI, a deployed web server, a database or an external AI API.
+## How to run a review
 
-## Run an audit in GitHub
+1. Open the **Actions** tab at the top of this GitHub repository.
+2. Select the **School Website Audit** workflow (or the audit workflow listed there).
+3. Choose **Run workflow**, enter the school's website address and start the review.
+4. When the run has finished, open it and download the **school-website-audit** report files from **Artifacts**.
 
-Repository: [mattharris96/school-website-compliance-checker](https://github.com/mattharris96/school-website-compliance-checker)
+> The review can take some time, particularly for websites with many pages and documents.
 
-1. Make sure the latest project files are committed to the repository's default branch, including `.github/workflows/audit.yml`, `checker/audit.py`, `checker/main.py`, `requirements.txt` and `tests/`.
-2. Open the **Actions** tab.
-3. Choose **School website evidence audit (no FastAPI)**.
-4. Select **Run workflow**.
-5. Enter a publicly accessible school URL, preferably starting with `https://`.
-6. Select **maintained** or **academy**.
-7. Click **Run workflow** and open the new run to follow its progress.
-8. When it finishes, scroll to **Artifacts** and download **school-evidence-report**.
-9. Extract the archive to obtain `compliance-evidence-report.pdf` and `audit.json`.
+## What will I receive?
 
-If no report is produced, inspect the **Install dependencies**, **Test entire repository** and **Run audit** steps. The workflow publishes an artifact only when report files exist. GitHub Actions must be enabled for the repository.
+A downloadable **PDF review** intended to be easy for school leaders to read. It brings together:
 
-### Output files
+- A summary of the website review
+- Findings for each publication area
+- Details found on pages or in published policies
+- Links to supporting information
+- Specific items that may need attention
 
-- **`compliance-evidence-report.pdf`**: readable evidence review covering publication topics, source URLs, policy date excerpts, image review notes, link coverage, limitations and warnings.
-- **`audit.json`**: structured findings suitable for future dashboards, comparisons or remediation tracking.
+The report aims to use clear, professional language and avoid unnecessary technical diagnostics.
 
-A result of **potential evidence** means a matching phrase was found, not that the requirement is met. **Not located** means no match was found within the crawl, not that the school is non-compliant. Policy currency remains **manual review required**.
+## Important to know
 
-## Policy review: what to check manually
+This is an **automated review to support improvement**, not an official Ofsted inspection or a guarantee of legal compliance. A finding may need human checking, especially where a document is restricted, information is presented unusually or requirements differ by school type.
 
-For each policy, use the reported URL and date excerpts to verify:
+The project uses Department for Education website publication guidance as a reference, alongside relevant inspection expectations.
 
-- The document is the school's current, approved version, rather than an archived copy.
-- Its approval, effective, last-review and next-review dates are clearly distinguished.
-- The approving body, owner and review cycle are appropriate for the policy and school type.
-- The published content meets the relevant DfE, legal or funding-agreement requirements.
-- The PDF or Word file is readable, accessible and linked from a sensible location.
+---
 
-**Do not treat the date of a web upload, a copyright footer or a PDF metadata timestamp as proof of approval or currency.**
-
-## Pupil photographs and AI scraping: informational review
-
-The checker reports image URLs and flags image descriptions or filenames suggesting pupils may be shown. These are **review candidates only**. A human should inspect the image and the school's photo permissions, safeguarding procedures, lawful basis, privacy information and retention arrangements.
-
-If identifiable pupil photographs are unnecessary or create disproportionate risk, consider removing them, blurring identifying features, replacing them with illustrations or restricting access. Publicly available images may be copied or reused, including for AI-related purposes. Removing or restricting them can reduce exposure but cannot guarantee that earlier copies disappear.
-
-**This is a risk-based recommendation, not a claim that every photograph of a child must legally be removed.** The checker does not identify individuals, estimate ages or send images to an external facial-recognition service.
-
-## Regulatory sources and scope
-
-The project is intended for **schools in England**. The prototype offers a maintained-school or academy selector, but the current keyword indicators are not a fully verified, school-type-specific rules engine.
-
-Primary references to consult and keep under review:
-
-- [DfE: What maintained schools must or should publish online](https://www.gov.uk/guidance/what-maintained-schools-must-publish-online)
-- [DfE: What academies and further education colleges must or should publish online](https://www.gov.uk/guidance/what-academies-free-schools-and-colleges-should-publish-online)
-- [Ofsted: School inspection toolkit, operating guides and information](https://www.gov.uk/government/publications/school-inspection-toolkit-operating-guide-and-information)
-- [School Information (England) (Amendment) Regulations 2025](https://www.legislation.gov.uk/uksi/2025/600/made)
-
-**DfE statutory publication requirements, DfE recommendations and Ofsted inspection context must be treated separately.** Ofsted's inspection framework does not turn every inspection topic into a website publication obligation. Guidance and legislation can change; check the current source before relying on a finding.
-
-## Technical overview
-
-- **Runtime:** Python 3.15 configured in GitHub Actions.
-- **Workflow:** `.github/workflows/audit.yml`.
-- **Audit engine:** `checker/audit.py`.
-- **CLI entry point:** `python -m checker.audit`.
-- **Libraries:** `httpx`, `beautifulsoup4`, `pypdf`, `python-docx`, `reportlab` and `pytest`.
-- **Tests:** `tests/`.
-- **Engineering roadmap:** `IMPLEMENTATION_PROMPT.md`.
-
-### Optional local execution
-
-Run these commands from the repository root with a supported Python interpreter:
-
-```bash
-python -m pip install -r requirements.txt
-python -m pytest -q
-python -m checker.audit --url https://example.org --type maintained --out reports
-```
-
-Reports are written to `reports/`. The current GitHub workflow targets Python 3.15; successful installation and execution on that runner should be verified by a green workflow run. Earlier local tests do not prove Python 3.15 compatibility.
-
-## Crawl limits, safety and privacy
-
-The current audit is bounded (approximately **35 HTML pages and 20 PDFs** by default, with a shared overall visit limit). It respects robots.txt, blocks obvious non-public URL targets and avoids automatic cross-host redirects. It does **not** exhaustively follow links embedded inside PDFs or DOCX files, scan third-party trust hosts, perform OCR or render JavaScript. An inventory of discovered links is not proof that every link was successfully checked.
-
-**Security limitation:** DNS is not pinned at the network connection layer, so DNS rebinding protection is incomplete. Until hardened, run only against approved public school sites on GitHub-hosted runners with no privileged secrets or private network access. Avoid publishing audit artifacts containing personal information. The default artifact retention is 14 days; review repository access and retention policies before processing sensitive content.
-
-## Roadmap
-
-1. Complete a verified, versioned rules catalogue with school-type applicability, exemptions, effective dates and evidence criteria.
-2. Add full link reconciliation, sitemaps, approved trust-hosted documents, links within attachments and optional JavaScript rendering.
-3. Add OCR for scanned PDFs and stronger date/version interpretation with policy-specific review rules.
-4. Add automated WCAG 2.2 AA screening, mobile UX, performance, navigation and broken-link checks.
-5. Add optional, privacy-preserving image review with human confirmation, without external facial identification.
-6. Harden outbound network security and expand fixture-based end-to-end tests.
-7. Improve PDF reporting with remediation priorities, evidence page numbers, review signoff and change tracking.
-
-## Contributing and responsible use
-
-Submit changes through pull requests with tests and links to authoritative sources for any regulatory rule changes. Review school-site crawling permissions and avoid overwhelming websites. Human reviewers remain responsible for conclusions and follow-up actions.
+**Purpose:** Make school website reviews more useful, consistent and straightforward, so schools can focus on the information that matters.
