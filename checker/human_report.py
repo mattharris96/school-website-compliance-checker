@@ -16,7 +16,7 @@ from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import mm
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether, PageBreak
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether, PageBreak, Image
 from xml.sax.saxutils import escape
 
 NAVY = colors.HexColor('#17324F')
@@ -90,6 +90,31 @@ def evidence_for(item):
     return out[:2]
 
 
+def details_for(item):
+    """Extract concise, traceable detail from evidence excerpts, never invent facts.
+
+    The crawler currently stores keyword-centred snippets. A detailed contact
+    address/name may be absent even when a page was found; say so plainly.
+    """
+    details = []
+    for evidence in item.get('evidence', []) or []:
+        if not isinstance(evidence, dict):
+            continue
+        snippet = clean(evidence.get('snippet') or evidence.get('excerpt') or '', 420)
+        if not snippet or snippet.lower() in {'none', 'n/a'}:
+            continue
+        # Evidence snippets may be partial sentences. Present as an excerpt,
+        # not as an independently verified statement about the school.
+        if snippet.lower() not in {d.lower() for d in details}:
+            details.append(snippet)
+        if len(details) == 2:
+            break
+    if details:
+        return 'The website includes the following relevant information: ' + ' … '.join(details)
+    if item.get('summary') or item.get('description'):
+        return clean(item.get('summary') or item.get('description'), 600)
+    return 'The information was identified, but its specific details could not be confirmed from the evidence available for this review.'
+
 def normalized_findings(data):
     # Preserve one finding per publication topic, favouring a located result
     # over an ambiguous one, and never equating a keyword hit with compliance.
@@ -102,7 +127,7 @@ def normalized_findings(data):
         if not name:
             continue
         state, phrase = status(item)
-        row = {'name':name,'state':state,'phrase':phrase,'links':evidence_for(item)}
+        row = {'name':name,'state':state,'phrase':phrase,'links':evidence_for(item),'details':(MISSING if state == 'Not found' else details_for(item))}
         if name not in found or ranked[state] > ranked[found[name]['state']]:
             found[name] = row
         elif name in found:
@@ -147,7 +172,7 @@ def report_model(data):
     for heading, names in TOPICS:
         items = []
         for name in names:
-            item = findings.get(name, {'name':name,'state':'Not found','phrase':MISSING,'links':[]})
+            item = findings.get(name, {'name':name,'state':'Not found','phrase':MISSING,'links':[],'details':'No specific information was available to describe.'})
             items.append(item)
             used.add(name)
         grouped.append((heading,items))
@@ -173,7 +198,7 @@ def link_paragraph(url, styles):
     return Paragraph(f'<link href="{safe}" color="#147D79">{label}</link>', styles['Small'])
 
 
-def generate(data, output):
+def generate(data, output, logo=None):
     grouped, policies, counts = report_model(data)
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -189,6 +214,13 @@ def generate(data, output):
     story = []
     website = data.get('school_url') or data.get('url') or 'School website'
     school = clean(data.get('school_name') or urlsplit(str(website)).hostname or 'School', 120)
+    if logo and Path(logo).is_file():
+        from PIL import Image as PILImage
+        with PILImage.open(logo) as picture:
+            width, height = picture.size
+        scale = min(1.0, 42*mm/width, 32*mm/height)
+        story.append(Image(str(logo), width=width*scale, height=height*scale))
+        story.append(Spacer(1,6*mm))
     story.extend([Spacer(1,15*mm), Paragraph('School website<br/>publication review', styles['CoverTitle']),
                   Paragraph(safe_para(school),styles['SectionCustom']),
                   Paragraph('A clear review of the information available to parents, carers and the wider school community.',styles['BodyCustom']),
@@ -216,6 +248,7 @@ def generate(data, output):
             colour = {'Located':TEAL,'Needs clarification':AMBER,'Not found':RED}[item['state']]
             blocks = [Paragraph(safe_para(item['name']),styles['ItemCustom']),
                       Paragraph(f'<font color="{colour.hexval()}"><b>{escape(item["state"])}</b></font>  {safe_para(item["phrase"])}',styles['BodyCustom'])]
+            blocks.append(Paragraph(safe_para(item.get('details') or MISSING), styles['BodyCustom']))
             if item['links']:
                 blocks.append(Paragraph('Where this was found:',styles['Small']))
                 blocks.extend(filter(None,(link_paragraph(url,styles) for url in item['links'])))
@@ -263,9 +296,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--input',default='reports/audit.json')
     parser.add_argument('--output',default='reports/school-website-review.pdf')
+    parser.add_argument('--logo',default='reports/school-logo.png')
     args = parser.parse_args()
     data = json.loads(Path(args.input).read_text(encoding='utf-8'))
-    print(generate(data,args.output))
+    print(generate(data,args.output,args.logo))
 
 if __name__ == '__main__':
     main()
