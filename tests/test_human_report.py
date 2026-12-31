@@ -41,7 +41,7 @@ def test_missing_excerpt_is_explicit():
 def test_policy_not_invented():
     p = policy_rows({'policy_documents': [
         {'title': 'Safeguarding policy', 'url': 'https://example.org/p.pdf', 'review': {}}]})
-    assert 'not available' in p[0]['summary']
+    assert 'available evidence does not establish its detailed provisions' in p[0]['summary']
     assert not p[0]['dates']
 
 
