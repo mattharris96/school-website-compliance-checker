@@ -79,6 +79,8 @@ def describe_outstanding(finding, raw_missing):
     supported = policy_supported(finding)
     if topic == 'Governance':
         gov = finding.get('governance_evidence') or {}
+        if gov.get('interests') and credible_url(gov.get('interests_url')):
+            supported.add('business and pecuniary interests')
         if gov.get('members') and gov.get('structure'):
             supported.add('governing body structure and membership')
         if gov.get('members') and all(len(row) >= 5 and row[3] and row[4] for row in gov['members'] if row[1].lower() not in ('headteacher',)):
@@ -125,6 +127,8 @@ def review_finding(finding):
     supported = policy_supported(finding)
     if topic == 'Governance':
         gov = finding.get('governance_evidence') or {}
+        if gov.get('interests') and credible_url(gov.get('interests_url')):
+            supported.add('business and pecuniary interests')
         if gov.get('members') and gov.get('structure'):
             supported.add('governing body structure and membership')
     prompts = REVIEW_PROMPTS.get(topic, [])
