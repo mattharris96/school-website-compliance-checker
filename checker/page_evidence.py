@@ -22,7 +22,7 @@ TOPIC_TERMS = {
     'School opening hours': ('our school day', 'school day', 'opening hours', 'school hours'),
     'Admissions': ('admissions', 'admission arrangements'),
     'School uniform': ('school uniform', 'uniform policy'),
-    'Governance': ('governor information', 'governors', 'governance'),
+    'Governance': ('governor information', 'governors', 'governance', 'governing body', 'how governing body is made up', 'membership'),
     'Curriculum': ('curriculum',),
     'SEND': ('special educational needs', 'send', 'sen information'),
     'Pupil premium': ('pupil premium',),
@@ -84,6 +84,56 @@ def candidate_links(soup, base, host):
                 if url not in candidates[area]:
                     candidates[area].append(url)
     return candidates
+
+def deep_discovery(base, host, fetch, client, max_pages=180, max_depth=4):
+    """Bounded same-host breadth-first traversal, including links with query strings.
+
+    Returns cached HTML and candidate URLs; never assumes homepage links are exhaustive.
+    """
+    from collections import deque
+    queue = deque([(base, 0)])
+    seen = set()
+    cache = {}
+    found = {area: [] for area in TOPIC_TERMS}
+    while queue and len(seen) < max_pages:
+        url, depth = queue.popleft()
+        if url in seen or not same_site(url, host):
+            continue
+        seen.add(url)
+        page = fetch(client, url, host)
+        cache[url] = page
+        if page is None:
+            continue
+        for area, links in candidate_links(page, url, host).items():
+            for link in links:
+                if link not in found[area]:
+                    found[area].append(link)
+        if depth >= max_depth:
+            continue
+        for anchor in page.select('a[href]'):
+            next_url = urldefrag(urljoin(url, anchor.get('href', '')))[0]
+            if same_site(next_url, host) and next_url not in seen:
+                queue.append((next_url, depth + 1))
+    return cache, found
+
+
+def governance_facts(soup):
+    text = main_content(soup)
+    count = re.search(r'(?i)governing body has\s+(\w+)\s+members', text)
+    tables = soup.select('table')
+    members = []
+    for table in tables:
+        rows = table.select('tr')
+        if not rows:
+            continue
+        header = ' '.join(c.get_text(' ', strip=True) for c in rows[0].select('th,td')).lower()
+        if not ('name' in header and ('type' in header or 'term' in header)):
+            continue
+        for row in rows[1:]:
+            cells = [c.get_text(' ', strip=True) for c in row.select('th,td')]
+            if cells and cells[0] and len(cells) >= 2:
+                members.append(cells)
+    return {'structure': count.group(0) if count else '', 'members': members[:50]}
 
 def main_content(soup):
     # Work on a copy to preserve the original link metadata.
@@ -207,11 +257,9 @@ def enrich(data, fetch=fetch_html, client=None):
         client = httpx.Client(timeout=12, follow_redirects=False, trust_env=False,
                               headers={'User-Agent': UA})
     try:
-        home = fetch(client, base, host)
-        if home is None:
+        cache, discovered = deep_discovery(base, host, fetch, client)
+        if cache.get(base) is None:
             return result
-        discovered = candidate_links(home, base, host)
-        cache = {base: home}
         for finding in result.get('findings', []):
             area = finding.get('area', '')
             if area not in TOPIC_TERMS:
@@ -227,7 +275,7 @@ def enrich(data, fetch=fetch_html, client=None):
                     path = urlsplit(u).path.lower().replace('-', ' ')
                     if any(term in path for term in TOPIC_TERMS[area]):
                         urls.append(u)
-            for url in urls[:5]:
+            for url in urls[:25]:
                 if url not in cache:
                     cache[url] = fetch(client, url, host)
                 page = cache[url]
@@ -247,6 +295,16 @@ def enrich(data, fetch=fetch_html, client=None):
                     # the topic keyword in every sentence.
                     summary = topic_summary(page, area, dedicated=True)
                     sufficient = False  # A relevant paragraph is not full statutory compliance.
+                if area == 'Governance':
+                    governance = governance_facts(page)
+                    if governance['members'] or governance['structure']:
+                        finding['governance_evidence'] = {
+                            'structure': governance['structure'],
+                            'members': governance['members'], 'url': url,
+                        }
+                        if governance['members']:
+                            summary = ('The governing body membership is published, with ' +
+                                       str(len(governance['members'])) + ' named entries and associated roles or terms. ' + summary)
                 if not summary:
                     continue
                 evidence = finding.setdefault('evidence', [])
