@@ -4,19 +4,19 @@ on:
   workflow_dispatch:
     inputs:
       school_url:
-        description: 'Public school website URL (https://...)'
+        description: 'Public school website (https://...)'
         required: true
         type: string
       school_type:
-        description: 'School governance type'
+        description: 'School type'
         required: true
-        default: maintained
         type: choice
+        default: maintained
         options:
           - maintained
           - academy
       resume_run_id:
-        description: 'Optional previous Actions run ID containing a checkpoint artifact'
+        description: 'Optional earlier workflow run ID containing the checkpoint artifact'
         required: false
         type: string
 
@@ -31,10 +31,9 @@ jobs:
     env:
       SCHOOL_URL: ${{ inputs.school_url }}
       SCHOOL_TYPE: ${{ inputs.school_type }}
-      RESUME_RUN_ID: ${{ inputs.resume_run_id }}
       PYTHONUNBUFFERED: '1'
     steps:
-      - name: Check out project
+      - name: Check out repository
         uses: actions/checkout@v4
 
       - name: Set up Python 3.15
@@ -43,16 +42,16 @@ jobs:
           python-version: '3.15'
           cache: pip
 
-      - name: Install dependencies
+      - name: Install project dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip install 'reportlab>=4,<5' 'Pillow>=10' pytest
 
-      - name: Run all automated tests
+      - name: Run all tests, including existing extended checks
         run: python -m pytest -q
 
-      - name: Restore previous checkpoint (optional)
+      - name: Restore previous checkpoint if requested
         if: ${{ inputs.resume_run_id != '' }}
         uses: actions/download-artifact@v4
         with:
@@ -61,7 +60,7 @@ jobs:
           github-token: ${{ github.token }}
           path: reports
 
-      - name: Crawl website and linked documents in resumable batches
+      - name: Crawl school site and supported linked documents
         shell: bash
         run: |
           mkdir -p reports
@@ -74,44 +73,39 @@ jobs:
               --out reports \
               --batch-size 100 \
               --max-seconds 300
-            if python - <<'PY'
-          import json
-          from pathlib import Path
-          p = Path('reports/checkpoint.json')
-          if not p.exists():
-              raise SystemExit(1)
-          state = json.loads(p.read_text(encoding='utf-8'))
-          raise SystemExit(0 if state.get('complete') else 1)
-          PY
-            then
+
+            if python -c 'import json; from pathlib import Path; p=Path("reports/checkpoint.json"); raise SystemExit(0 if p.exists() and json.loads(p.read_text(encoding="utf-8")).get("complete") else 1)'; then
               echo 'Discovery queue complete.'
               break
             fi
           done
 
-      # Existing Google Docs, Slides, Drive, SharePoint and OneDrive extraction
-      # must remain integrated into checker.resumable / external_documents.
-      # The new human report reads the resulting audit.json; it does not
-      # replace policy analysis or extended checks.
+      # This additional step reads dedicated pages instead of relying only
+      # on keyword snippets. It preserves reports/audit.json unchanged.
+      - name: Read dedicated school information pages
+        if: ${{ success() }}
+        run: |
+          python -m checker.page_evidence \
+            --input reports/audit.json \
+            --output reports/audit-enriched.json
+
       - name: Find school website logo
-        if: ${{ always() }}
+        if: ${{ success() }}
+        continue-on-error: true
         run: |
-          python -m checker.school_logo --url "$SCHOOL_URL" --output reports/school-logo.png
+          python -m checker.school_logo \
+            --url "$SCHOOL_URL" \
+            --output reports/school-logo.png
 
-      - name: Generate clear school website review
-        if: ${{ always() }}
-        shell: bash
+      - name: Generate professional evidence-based PDF
+        if: ${{ success() }}
         run: |
-          if test -f reports/audit.json; then
-            python -m checker.human_report \
-              --input reports/audit.json \
-              --output reports/school-website-review.pdf \
-              --logo reports/school-logo.png
-          else
-            echo 'No audit.json available; review PDF not generated.'
-          fi
+          python -m checker.human_report \
+            --input reports/audit-enriched.json \
+            --output reports/school-website-review.pdf \
+            --logo reports/school-logo.png
 
-      - name: Upload reports and checkpoint
+      - name: Upload reports, evidence and resumable checkpoint
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
