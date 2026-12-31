@@ -89,6 +89,12 @@ jobs:
             --input reports/audit.json \
             --output reports/audit-enriched.json
 
+      - name: Review evidence against applicable publication checks
+        run: |
+          python -m checker.report_review \
+            --input reports/audit-enriched.json \
+            --output reports/audit-reviewed.json
+
       - name: Find school website logo
         if: ${{ success() }}
         continue-on-error: true
@@ -101,9 +107,15 @@ jobs:
         if: ${{ success() }}
         run: |
           python -m checker.human_report \
-            --input reports/audit-enriched.json \
+            --input reports/audit-reviewed.json \
             --output reports/school-website-review.pdf \
             --logo reports/school-logo.png
+
+      - name: Proofread and quality-check generated PDF
+        run: |
+          python -m checker.report_review \
+            --check-pdf reports/school-website-review.pdf \
+            --qa-output reports/report-quality.json
 
       - name: Upload reports, evidence and resumable checkpoint
         if: ${{ always() }}
