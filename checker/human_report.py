@@ -271,7 +271,9 @@ def normalized_findings(data):
         if not display and str(item.get('status','')).lower() == 'potential_evidence':
             state, phrase = 'Needs clarification', UNCLEAR
         detail = MISSING if state == 'Not found' else details_for(item, data)
-        row = {'name':name,'state':state,'phrase':phrase,'links':links,'details':detail}
+        review = item.get('publication_review') or {}
+        row = {'name':name,'state':state,'phrase':phrase,'links':links,'details':detail,
+               'outstanding':review.get('outstanding_checks') or []}
         if name not in found or ranked[state] > ranked[found[name]['state']]:
             found[name] = row
         elif name in found:
@@ -398,6 +400,9 @@ def generate(data, output, logo=None):
                 blocks.append(Paragraph(MISSING, styles['BodyCustom']))
             elif item.get('details') and item['details'] != MISSING:
                 blocks.append(Paragraph(safe_para(item['details']), styles['BodyCustom']))
+            if item['state'] == 'Needs clarification' and item.get('outstanding'):
+                remaining = '; '.join(clean(x, 150) for x in item['outstanding'][:6])
+                blocks.append(Paragraph('<b>Not yet verified:</b> ' + safe_para(remaining) + '.', styles['BodyCustom']))
             if item['links']:
                 blocks.append(Paragraph('Where this was found:',styles['Small']))
                 blocks.extend(filter(None,(link_paragraph(url,styles) for url in item['links'])))
