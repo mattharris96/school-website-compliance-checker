@@ -36,3 +36,34 @@ def test_enrichment_and_report_handoff(monkeypatch):
 def test_no_unsafe_url():
     assert not pe.same_site('http://www.mill-lodge.solihull.sch.uk/contact-details','www.mill-lodge.solihull.sch.uk')
     assert not pe.same_site('https://evil.example/contact-details','www.mill-lodge.solihull.sch.uk')
+
+def test_all_topics_use_substantive_content(monkeypatch):
+    monkeypatch.setattr(pe, 'public_host', lambda host: True)
+    homepage = BeautifulSoup('''<nav><a href="/curriculum">Curriculum</a><a href="/admissions">Admissions</a><a href="/governors">Governors</a></nav>''','html.parser')
+    pages = {
+      '/curriculum': '<main><p>Our curriculum includes reading, writing and mathematics. Each subject has a planned progression of knowledge and skills across the school.</p></main>',
+      '/admissions': '<main><p>Admissions applications are considered using the published oversubscription criteria. Parents can submit their application through the local authority.</p></main>',
+      '/governors': '<main><p>Governors meet regularly to oversee the strategic direction of the school and review its finances, safeguarding and educational performance.</p></main>',
+    }
+    def fake(client, url, host):
+        path = __import__('urllib.parse', fromlist=['urlsplit']).urlsplit(url).path
+        return BeautifulSoup(pages.get(path, str(homepage)), 'html.parser')
+    data = {'school_url': BASE, 'findings': [
+      {'area': a, 'status': 'potential_evidence', 'evidence': []}
+      for a in ('Curriculum', 'Admissions', 'Governance')]}
+    out = pe.enrich(data, fetch=fake, client=object())
+    for f in out['findings']:
+        assert f['verified_summary'].startswith('The school publishes')
+        assert f['status'] == 'potential_evidence'  # not certified
+        assert f['evidence'][0]['source'] == 'dedicated_page'
+
+
+def test_navigation_only_does_not_create_verified_summary(monkeypatch):
+    monkeypatch.setattr(pe, 'public_host', lambda host: True)
+    home = BeautifulSoup('<nav><a href="/curriculum">Curriculum</a></nav>', 'html.parser')
+    def fake(client, url, host):
+        return home
+    data = {'school_url': BASE, 'findings': [
+        {'area': 'Curriculum', 'status': 'potential_evidence', 'evidence': []}]}
+    out = pe.enrich(data, fetch=fake, client=object())
+    assert 'verified_summary' not in out['findings'][0]
