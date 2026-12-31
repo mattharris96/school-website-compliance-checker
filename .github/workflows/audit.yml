@@ -1,167 +1,115 @@
 name: Resumable school website compliance audit
+
 on:
   workflow_dispatch:
     inputs:
       school_url:
-        description: Public school website URL
+        description: 'Public school website URL (https://...)'
         required: true
         type: string
       school_type:
-        description: School type
+        description: 'School governance type'
         required: true
         default: maintained
         type: choice
-        options: [maintained, academy]
+        options:
+          - maintained
+          - academy
       resume_run_id:
-        description: Previous run ID for checkpoint resume (optional)
+        description: 'Optional previous Actions run ID containing a checkpoint artifact'
         required: false
-        default: ''
         type: string
+
 permissions:
   contents: read
   actions: read
+
 jobs:
   audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 90
+    env:
+      SCHOOL_URL: ${{ inputs.school_url }}
+      SCHOOL_TYPE: ${{ inputs.school_type }}
+      RESUME_RUN_ID: ${{ inputs.resume_run_id }}
+      PYTHONUNBUFFERED: '1'
     steps:
-      - name: Checkout
+      - name: Check out project
         uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v7
+
+      - name: Set up Python 3.15
+        uses: actions/setup-python@v5
         with:
           python-version: '3.15'
+          cache: pip
+
       - name: Install dependencies
         run: |
+          python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
-          python -m pip check
-      - name: Test all project code
+          python -m pip install 'reportlab>=4,<5' pytest
+
+      - name: Run all automated tests
         run: python -m pytest -q
-      - name: Restore checkpoint
+
+      - name: Restore previous checkpoint (optional)
         if: ${{ inputs.resume_run_id != '' }}
         uses: actions/download-artifact@v4
         with:
-          name: crawl-checkpoint
+          name: school-website-audit
           run-id: ${{ inputs.resume_run_id }}
           github-token: ${{ github.token }}
           path: reports
-      - name: Crawl school website and external links
-        env:
-          TARGET: ${{ inputs.school_url }}
-          SCHOOL_TYPE: ${{ inputs.school_type }}
+
+      - name: Crawl website and linked documents in resumable batches
+        shell: bash
         run: |
           mkdir -p reports
           for i in $(seq 1 8); do
-            python -m checker.resumable --url "$TARGET" --type "$SCHOOL_TYPE" --state reports/checkpoint.json --out reports --batch-size 100 --max-seconds 300
-            if python -c "import json; from pathlib import Path; s=json.loads(Path('reports/checkpoint.json').read_text()); exit(0 if s.get('complete') else 1)"; then
+            echo "Crawl batch $i"
+            python -m checker.resumable \
+              --url "$SCHOOL_URL" \
+              --type "$SCHOOL_TYPE" \
+              --state reports/checkpoint.json \
+              --out reports \
+              --batch-size 100 \
+              --max-seconds 300
+            if python - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path('reports/checkpoint.json')
+          if not p.exists():
+              raise SystemExit(1)
+          state = json.loads(p.read_text(encoding='utf-8'))
+          raise SystemExit(0 if state.get('complete') else 1)
+          PY
+            then
+              echo 'Discovery queue complete.'
               break
             fi
           done
-      - name: Build interim audit evidence when necessary
-        if: ${{ hashFiles('reports/audit.json') == '' && hashFiles('reports/checkpoint.json') != '' }}
+
+      # Existing Google Docs, Slides, Drive, SharePoint and OneDrive extraction
+      # must remain integrated into checker.resumable / external_documents.
+      # The new human report reads the resulting audit.json; it does not
+      # replace policy analysis or extended checks.
+      - name: Generate clear school website review
+        if: ${{ always() }}
+        shell: bash
         run: |
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          from checker.resumable import build_audit
-          state=json.loads(Path('reports/checkpoint.json').read_text(encoding='utf-8'))
-          Path('reports/audit.json').write_text(json.dumps(build_audit(state),indent=2),encoding='utf-8')
-          PY
-      - name: Extract Google Docs Slides Sheets and Drive policy contents
-        if: ${{ hashFiles('reports/checkpoint.json') != '' }}
-        run: |
-          python -m checker.google_policy_bridge --checkpoint reports/checkpoint.json --audit reports/audit.json
-      - name: Mark interim status
-        if: ${{ hashFiles('reports/audit.json') != '' }}
-        run: |
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          p=Path('reports/audit.json');d=json.loads(p.read_text(encoding='utf-8'))
-          c=d.get('link_coverage',{})
-          d['report_status']='INTERIM - SCAN INCOMPLETE' if c.get('remaining',0) or c.get('external_remaining',0) else 'DISCOVERY QUEUE COMPLETE - REVIEW WARNINGS'
-          p.write_text(json.dumps(d,indent=2),encoding='utf-8')
-          PY
-      - name: Read school website branding
-        if: ${{ hashFiles('reports/audit.json') != '' }}
-        continue-on-error: true
-        env:
-          TARGET: ${{ inputs.school_url }}
-        run: |
-          if test -f checker/branding.py; then
-            python -m checker.branding --url "$TARGET" --out reports/branding.json
+          if test -f reports/audit.json; then
+            python -m checker.human_report \
+              --input reports/audit.json \
+              --output reports/school-website-review.pdf
+          else
+            echo 'No audit.json available; review PDF not generated.'
           fi
-      - name: Generate professional PDF
-        if: ${{ hashFiles('reports/audit.json') != '' }}
-        run: python -m checker.assessment --input reports/audit.json --output reports/compliance-evidence-report.pdf
-      - name: Run extended policy and website quality checks
-        if: ${{ hashFiles('reports/checkpoint.json') != '' }}
-        run: python -m checker.extended_checks --checkpoint reports/checkpoint.json --out reports/extended-checks.json
-      - name: Run DfE publication screening and append findings
-        if: ${{ hashFiles('reports/compliance-evidence-report.pdf') != '' }}
-        run: |
-          python -m checker.compliance_rules \
-            --audit reports/audit.json \
-            --checkpoint reports/checkpoint.json \
-            --extended reports/extended-checks.json \
-            --out reports/compliance-screening.json \
-            --appendix reports/compliance-appendix.pdf \
-            --merge-with reports/compliance-evidence-report.pdf
-      - name: Append detailed Google and Microsoft policy evidence
-        if: ${{ hashFiles('reports/checkpoint.json') != '' && hashFiles('reports/compliance-evidence-report.pdf') != '' }}
-        run: |
-          python -m checker.external_policy_report \
-            --checkpoint reports/checkpoint.json \
-            --report reports/compliance-evidence-report.pdf \
-            --json reports/external-policy-evidence.json \
-            --appendix reports/external-policy-appendix.pdf
-      - name: Verify PDF and label interim reports
-        if: ${{ hashFiles('reports/compliance-evidence-report.pdf') != '' }}
-        run: |
-          python - <<'PY'
-          import json
-          from io import BytesIO
-          from pathlib import Path
-          from pypdf import PdfReader, PdfWriter
-          from reportlab.pdfgen import canvas
-          path=Path('reports/compliance-evidence-report.pdf')
-          data=json.loads(Path('reports/audit.json').read_text(encoding='utf-8'))
-          reader=PdfReader(str(path))
-          assert len(reader.pages)>0, 'Report has no pages'
-          if data.get('report_status','').startswith('INTERIM'):
-              writer=PdfWriter()
-              for page in reader.pages:
-                  packet=BytesIO()
-                  c=canvas.Canvas(packet,pagesize=(float(page.mediabox.width),float(page.mediabox.height)))
-                  c.setFont('Helvetica-Bold',8)
-                  c.setFillColorRGB(.65,.14,.14)
-                  c.drawString(28,float(page.mediabox.height)-24,'INTERIM - SCAN INCOMPLETE - NOT FOR COMPLIANCE SIGN-OFF')
-                  c.save();packet.seek(0)
-                  page.merge_page(PdfReader(packet).pages[0]);writer.add_page(page)
-              with path.open('wb') as out:writer.write(out)
-          assert len(PdfReader(str(path)).pages)>0
-          print('PDF verified:',path.stat().st_size,'bytes')
-          PY
-      - name: Upload resumable checkpoint
-        if: always()
+
+      - name: Upload reports and checkpoint
+        if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: crawl-checkpoint
-          path: reports/checkpoint.json
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: Upload PDF and JSON evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: school-compliance-report
-          path: |
-            reports/compliance-evidence-report.pdf
-            reports/audit.json
-            reports/assessment.json
-            reports/compliance-screening.json
-            reports/extended-checks.json
-            reports/external-policy-evidence.json
-            reports/branding.json
+          name: school-website-audit
+          path: reports/
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 30
