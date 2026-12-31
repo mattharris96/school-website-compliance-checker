@@ -89,10 +89,17 @@ jobs:
             --input reports/audit.json \
             --output reports/audit-enriched.json
 
+      - name: Check policy contents for outstanding publication information
+        run: |
+          python -m checker.policy_content_evidence \
+            --input reports/audit-enriched.json \
+            --checkpoint reports/checkpoint.json \
+            --output reports/audit-policy-evidence.json
+
       - name: Review evidence against applicable publication checks
         run: |
           python -m checker.report_review \
-            --input reports/audit-enriched.json \
+            --input reports/audit-policy-evidence.json \
             --output reports/audit-reviewed.json
 
       - name: Find school website logo
