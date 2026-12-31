@@ -162,6 +162,21 @@ def details_for(item, data=None):
     summary = polish_evidence(clean(item.get('verified_summary') or item.get('content_summary') or '', 700))
     if summary and not re.search(r'(?i)skip to content|useful links|cookie settings|\ufffd',summary):
         return summary
+    # A labelled telephone/email excerpt is a concrete fact, unlike a
+    # navigation keyword. Preserve it without treating the whole requirement
+    # as verified.
+    if name == 'Contact details':
+        snippets = [str(e.get('snippet') or e.get('excerpt') or '') for e in item.get('evidence', []) if isinstance(e, dict)]
+        combined = ' '.join(snippets)
+        phones = re.findall(r'(?i)\b(?:telephone|phone|tel)\s*:\s*(0[\d ]{9,16}\d)', combined)
+        emails = re.findall(r'(?i)\b(?:email|e-mail)\s*:\s*([\w.+-]+@[\w.-]+\.[a-z]{2,})', combined)
+        if phones or emails:
+            parts = []
+            if phones:
+                parts.append('A telephone number is given as ' + polish_evidence(phones[0]) + '.')
+            if emails:
+                parts.append('An email address is given as ' + emails[0] + '.')
+            return ' '.join(parts)
     sentences = []
     policies = policy_for_topic(name, data)
     if policies:
