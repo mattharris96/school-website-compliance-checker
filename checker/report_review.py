@@ -76,8 +76,10 @@ CONTACT_LABELS = {
 def describe_outstanding(finding, raw_missing):
     """Explain exactly what is unverified, without asserting it is absent."""
     topic = finding.get('area', '')
+    supported = policy_supported(finding)
     if topic == 'Contact details':
-        return [CONTACT_LABELS.get(x, x.replace('_', ' ')) for x in raw_missing]
+        return [CONTACT_LABELS.get(x, x.replace('_', ' ')) for x in raw_missing
+                if CONTACT_LABELS.get(x, x.replace('_', ' ')) not in supported]
     checks = {c.get('id'): c for c in finding.get('requirement_checks', [])
               if isinstance(c, dict)}
     expected = finding.get('required_check_ids') or []
@@ -87,8 +89,13 @@ def describe_outstanding(finding, raw_missing):
             c = checks.get(identifier)
             if not c or c.get('met') is not True or not credible_url(c.get('evidence_url')):
                 missing.append((c or {}).get('description') or identifier.replace('_', ' '))
-        return list(dict.fromkeys(missing))
-    return REVIEW_PROMPTS.get(topic, ['the detailed publication requirements for this topic'])
+        return [x for x in dict.fromkeys(missing) if x not in supported]
+    return [x for x in REVIEW_PROMPTS.get(topic, ['the detailed publication requirements for this topic']) if x not in supported]
+
+def policy_supported(finding):
+    """Return requirement labels with actual extracted policy text evidence."""
+    return {m.get('requirement') for m in finding.get('policy_content_matches', [])
+            if m.get('excerpt') and m.get('policy') and credible_url(m.get('url'))}
 
 def review_finding(finding):
     """Return outcome without changing underlying crawl evidence."""
@@ -109,9 +116,15 @@ def review_finding(finding):
                        for e in finding.get('evidence', []) if isinstance(e, dict)):
             return 'information_available', [], 'The published contact details were identified on the dedicated page.'
         return 'further_review', missing or ['dedicated contact page'], 'Some contact details could not be verified.'
+    supported = policy_supported(finding)
+    prompts = REVIEW_PROMPTS.get(topic, [])
+    # A complete set of document-backed observations can be described as
+    # information available, not as an Ofsted or statutory compliance verdict.
+    if prompts and all(p in supported for p in prompts):
+        return 'information_available', [], 'The requested information was identified in published policy documents.'
     # A keyword match, document title or general paragraph is not enough to
     # certify school opening hours, governance, admissions or policy contents.
-    if finding.get('status') == 'not_located' and not finding.get('verified_summary'):
+    if finding.get('status') == 'not_located' and not finding.get('verified_summary') and not supported:
         return 'not_found', [], 'Information could not be found or is not obviously stated.'
     return 'further_review', ['requirement-level validation'], 'The published information needs a requirement-by-requirement review.'
 
