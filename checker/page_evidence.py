@@ -22,7 +22,7 @@ TOPIC_TERMS = {
     'School opening hours': ('our school day', 'school day', 'opening hours', 'school hours'),
     'Admissions': ('admissions', 'admission arrangements'),
     'School uniform': ('school uniform', 'uniform policy'),
-    'Governance': ('governor information', 'governors', 'governance', 'governing body', 'how governing body is made up', 'membership'),
+    'Governance': ('governor information', 'governors', 'governance', 'governing body', 'how governing body is made up', 'membership', 'pecuniary', 'declaration of interests', 'register of interests', 'business interests', 'attendance at meetings', 'governor attendance'),
     'Curriculum': ('curriculum',),
     'SEND': ('special educational needs', 'send', 'sen information'),
     'Pupil premium': ('pupil premium',),
@@ -133,7 +133,16 @@ def governance_facts(soup):
             cells = [c.get_text(' ', strip=True) for c in row.select('th,td')]
             if cells and cells[0] and len(cells) >= 2:
                 members.append(cells)
-    return {'structure': count.group(0) if count else '', 'members': members[:50]}
+    interest_rows = []
+    for table in tables:
+        rows = table.select('tr')
+        if not rows:
+            continue
+        header = ' '.join(c.get_text(' ', strip=True) for c in rows[0].select('th,td')).lower()
+        if 'interest' in header and ('governor' in header or 'name' in header):
+            interest_rows.extend([[c.get_text(' ', strip=True) for c in row.select('th,td')]
+                                  for row in rows[1:] if len(row.select('th,td')) >= 2])
+    return {'structure': count.group(0) if count else '', 'members': members[:50], 'interests': interest_rows[:50]}
 
 def main_content(soup):
     # Work on a copy to preserve the original link metadata.
@@ -297,12 +306,14 @@ def enrich(data, fetch=fetch_html, client=None):
                     sufficient = False  # A relevant paragraph is not full statutory compliance.
                 if area == 'Governance':
                     governance = governance_facts(page)
-                    if governance['members'] or governance['structure']:
-                        if finding.get('governance_evidence', {}).get('members') and not governance['members']:
-                            continue
+                    if governance['members'] or governance['structure'] or governance['interests']:
+                        previous = finding.get('governance_evidence', {})
                         finding['governance_evidence'] = {
-                            'structure': governance['structure'],
-                            'members': governance['members'], 'url': url,
+                            'structure': governance['structure'] or previous.get('structure', ''),
+                            'members': governance['members'] or previous.get('members', []),
+                            'interests': governance['interests'] or previous.get('interests', []),
+                            'url': url if governance['members'] else previous.get('url', url),
+                            'interests_url': url if governance['interests'] else previous.get('interests_url', ''),
                         }
                         if governance['members']:
                             summary = ('The governing body membership is published, with ' +
